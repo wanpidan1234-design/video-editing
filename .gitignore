@@ -1,0 +1,8 @@
+/work/
+/outputs/
+/library/*
+!/library/README.md
+/.env
+/.env.*
+__pycache__/
+*.pyc
