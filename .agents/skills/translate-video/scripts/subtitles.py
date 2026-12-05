@@ -116,7 +116,9 @@ def translated_events(cues, path, duration):
         limit = min(cues[last].start, duration) if last < len(cues) else duration
         if end > limit + 5 or min(end, limit) <= start:
             raise ValueError(f"Timeline overlap or media duration mismatch at cue {last}")
-        events.append((start, min(end, limit), " ".join(zh.split()), " ".join(en.split())))
+        zh = "\n".join(" ".join(line.split()) for line in zh.strip().splitlines() if line.strip())
+        en = "\n".join(" ".join(line.split()) for line in en.strip().splitlines() if line.strip())
+        events.append((start, min(end, limit), zh, en))
         next_id = last + 1
     if next_id != len(cues) + 1:
         raise ValueError(f"Incomplete source coverage from cue {next_id}")
@@ -137,6 +139,29 @@ def stamp(ms, ass=False):
 def literal(text):
     # Prevent subtitle text from becoming an ASS line break or style override.
     return text.replace("\\", "\\\u200b").replace("{", r"\{").replace("}", r"\}")
+
+
+CLOSING_MARKS = '”’」』》〉】）)]}"\''
+# These periods belong to the word itself, including at a subtitle boundary.
+LEXICAL_PERIOD = re.compile(
+    r"(?<![A-Za-z])(?:(?:[A-Za-z]\.){2,}|(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Inc|Ltd|Co|Corp|vs|etc)\.)$"
+)
+
+
+def screen_line(line):
+    """Remove ordinary terminal stops from one display line, retaining the transcript."""
+    text = line.rstrip()
+    suffix = ""
+    while text:
+        last = text[-1]
+        if last in CLOSING_MARKS:
+            suffix = last + suffix
+        elif last not in "，。；：,;:.":
+            break
+        elif last == "." and (text.endswith("...") or LEXICAL_PERIOD.search(text)):
+            break
+        text = text[:-1].rstrip()
+    return text + suffix
 
 
 def write_subtitles(folder, events, width, args):
@@ -161,8 +186,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         for i, (start, end, zh, en) in enumerate(events, 1):
             if stamp(start, True) == stamp(end, True):
                 raise ValueError(f"Cue {i} is too short for ASS precision; merge or retime it")
+            zh, en = ("\n".join(map(screen_line, value.splitlines())) for value in (zh, en))
+            if not zh.strip() or not en.strip():
+                raise ValueError(f"Cue {i} contains no dialogue after display punctuation cleanup")
             srt.write(f"{i}\n{stamp(start)} --> {stamp(end)}\n{zh}\n{en}\n\n")
-            text = rf"{literal(zh)}\N{{\fnSegoe UI\fs{args.en_size}\b0}}{literal(en)}"
+            zh_ass = r"\N".join(map(literal, zh.splitlines()))
+            en_ass = r"\N".join(map(literal, en.splitlines()))
+            text = rf"{zh_ass}\N{{\fnSegoe UI\fs{args.en_size}\b0}}{en_ass}"
             ass.write(f"Dialogue: 0,{stamp(start, True)},{stamp(end, True)},Dual,,0,0,0,,{text}\n")
 
 
