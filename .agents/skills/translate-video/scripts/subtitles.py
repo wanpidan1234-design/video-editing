@@ -197,6 +197,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def build(args):
+    # Import only for a build. The standalone text helpers also serve the checker.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+    import quality
+
     if args.output.exists():
         raise ValueError(f"Choose a new output directory: {args.output}")
     if min(args.zh_size, args.en_size) < 1 or not 0 <= args.margin < 720:
@@ -209,6 +213,9 @@ def build(args):
         folder = Path(tmp) / "result"
         folder.mkdir()
         write_subtitles(folder, events, width, args)
+        config = dict(srt=folder / "bilingual.srt", ass=folder / "bilingual.ass",
+                      editable=args.translation, duration=duration / 1000)
+        quality.require("subtitles", config)
         if not args.subs_only:
             if not 0 <= args.audio_index < len(audio):
                 raise ValueError("Requested audio stream is unavailable")
@@ -218,9 +225,9 @@ def build(args):
                    "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "17"]
             cmd += ["-c:a", "aac", "-b:a", "192k"] if args.aac else ["-c:a", "copy"]
             subprocess.run(cmd + ["-movflags", "+faststart", "bilingual.mp4"], cwd=folder, check=True)
-            _, out_audio, out_ms, _ = media_info(folder / "bilingual.mp4")
-            if len(out_audio) != 1 or abs(out_ms - duration) > 250:
-                raise ValueError("Rendered video failed duration or audio stream check")
+            config.update(original=source, video=folder / "bilingual.mp4",
+                          mode="transcode" if args.aac else "full", audio_index=args.audio_index)
+            quality.require("media", config)
         folder.rename(args.output)
     print(f"Exported {len(events)} bilingual cues: {args.output}")
 

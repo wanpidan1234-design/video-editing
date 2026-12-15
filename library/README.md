@@ -5,6 +5,9 @@
 ```sh
 python scripts/interview_history.py add work/new-interview.json
 python scripts/interview_history.py update work/edited-interview.json --expected 制作中
+python scripts/interview_history.py update work/submitting.json --expected 制作中 --qa work/episode/qa.json
+python scripts/interview_history.py update work/submitted.json --expected 提交中
+python scripts/interview_history.py update work/published.json --expected 已送审 --qa work/episode/qa.json
 python scripts/interview_history.py rebuild
 ```
 
@@ -16,6 +19,8 @@ python scripts/interview_history.py rebuild
 | `source`、`rights`、`quality` | 可追溯的原片地址、已知条款或“未标明”、真实画质及与补源有关的差异 |
 | `status` | 候选、待授权、制作中、提交中、已送审、已发布、已退回或已搁置 |
 | `track` | 选题时归入“最新访谈”或“历史补档”；登记以往非访谈稿件可选“其他历史项目” |
+| `first_published` | 首次公开的带时区时间。新稿可由公开页 pubdate 填入，原稿修订沿用旧值 |
+| `recorded_date`、`date_basis`、`early_recording` | 录制日优先。未知时用 premiere 表示按官方首发日代算。已知早录晚发标 true 并在本地写依据 |
 | `bv`、`verified` | 已送审须有稿号；已发布另须记录公开页面、账号或时长的核验结果 |
 | `memo`、`notes` | 独立撰写的节目摘要及可复用的知识条目。数字、观点和预测应能定位到来源 |
 | `topics` | 可选主题词列表，供内容知识库把不同年份、嘉宾谈及的同一问题串起来 |

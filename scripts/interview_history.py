@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import tempfile
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -47,6 +47,12 @@ def validate(record):
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", record["id"]):
         raise ValueError("Invalid record id")
     date.fromisoformat(record["date"])
+    if record.get("recorded_date"):
+        date.fromisoformat(record["recorded_date"])
+    if record.get("first_published"):
+        stamp = datetime.fromisoformat(record["first_published"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("首次公开时间须含时区")
     if record["status"] not in STATES or not record["source"].startswith("https://"):
         raise ValueError("Invalid status or source")
     if record.get("bv") and not re.fullmatch(r"BV[A-Za-z0-9]{10}", record["bv"]):
@@ -107,18 +113,83 @@ def rebuild(items):
     save(LIBRARY / "制作经验.md", "\n".join(cases) + "\n")
 
 
+def gate(record, previous, manifest):
+    """Bind release checks to the state change, including resubmissions."""
+    state = record["status"]
+    if previous:
+        if previous.get("qa_required"):
+            record["qa_required"] = True
+        if previous.get("first_published") and previous["first_published"] != record.get("first_published"):
+            raise ValueError("首次公开时间不可因换片或修订变更")
+        if state == previous["status"] and not manifest:
+            return
+        if state == "已送审" and previous["status"] != "提交中":
+            raise ValueError("送审前须登记提交中")
+    if state not in {"提交中", "已发布", "已送审"}:
+        return
+    if not previous or (state == "提交中" and previous["status"] not in
+                        {"制作中", "已退回", "已发布", "已送审", "已搁置", "提交中"}):
+        raise ValueError("请先登记并认领制作，已有稿件在原稿修改")
+    if state == "已送审":
+        return
+    if not manifest and state == "已发布" and previous["status"] == "已送审" and not previous.get("qa_required"):
+        print("旧流程在审稿件，请补验公开页并保留原回执", file=sys.stderr)
+        return
+    if not manifest:
+        raise ValueError("提交或发布需提供 --qa 本期清单")
+    if __package__:
+        from . import quality
+    else:
+        import quality
+    stage = "submit" if state == "提交中" else "published"
+    cfg = quality.load_config(manifest, stage)
+    if cfg.get("kind") != "interview" or cfg.get("record_id") != record["id"]:
+        raise ValueError("本期检查清单和访谈登记不符")
+    if not record.get("track") or record["track"] == "其他历史项目":
+        raise ValueError("访谈须明确最新或历史选题线")
+    meta = cfg.get("metadata")
+    if not isinstance(meta, dict):
+        raise ValueError("缺少投稿信息")
+    if record["track"] == "历史补档" and not meta.get("historical"):
+        raise ValueError("历史补档须校验标题年份")
+    if cfg.get("bv") != record.get("bv"):
+        raise ValueError("检查清单和登记的稿号不符")
+    if not any(source_key(record["source"]) == source_key(v) for v in
+               (cfg.get("source"), meta.get("source")) if isinstance(v, str)):
+        raise ValueError("原片或发布直链须与登记一致")
+    quality.require(stage, cfg)
+    record["qa_required"] = True
+    if meta.get("date_basis") == "premiere":
+        record["date_basis"] = "premiere"
+    if meta.get("date") != (record.get("recorded_date") or record["date"]):
+        raise ValueError("文案日期与登记不符，请核对录制日或首发日")
+    if state == "已发布" and not record.get("first_published"):
+        if previous.get("bv") and any(u.get("status") == "已发布" for u in previous.get("submission_updates", [])):
+            raise ValueError("旧稿修订须沿用首次公开时间，请从历史回执补入")
+        stamp = cfg["public"].get("pubdate")
+        if type(stamp) is not int or stamp <= 0:
+            raise ValueError("须保留首次公开时间或提供公开页 pubdate")
+        record["first_published"] = datetime.fromtimestamp(stamp, timezone(timedelta(hours=8))).isoformat()
+
+
 def run(args):
     (LIBRARY / "records").mkdir(parents=True, exist_ok=True)
     work = ROOT / "work"
     work.mkdir(exist_ok=True)
-    # A short cross-process write lock protects check-and-set and index regeneration.
+    # Probe files before the short cross-process lock, then recheck the old record.
+    if args.action != "rebuild":
+        r = json.loads(args.file.read_text(encoding="utf-8-sig"))
+        validate(r)
+        path = LIBRARY / "records" / (r["id"] + ".json")
+        prior = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else None
+        gate(r, prior, getattr(args, "qa", None))
     with closing(sqlite3.connect(work / "interview-register-lock.sqlite", timeout=20)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         items = records()
         if args.action != "rebuild":
-            r = json.loads(args.file.read_text(encoding="utf-8-sig"))
-            validate(r)
             prev = next((v for v in items if v["id"] == r["id"]), None)
+            if prior != prev:
+                raise ValueError("Record changed during validation")
             if args.action == "add" and prev:
                 raise ValueError("Record already exists")
             if args.action == "update" and (not prev or prev["status"] != args.expected):
@@ -144,7 +215,8 @@ if __name__ == "__main__":
     update = subs.add_parser("update")
     update.add_argument("file", type=Path)
     update.add_argument("--expected", required=True, choices=sorted(STATES))
+    update.add_argument("--qa", type=Path, help="提交中与已发布需要对应的本地质量检查清单")
     try:
         run(p.parse_args())
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, AttributeError) as exc:
         sys.exit(str(exc))
