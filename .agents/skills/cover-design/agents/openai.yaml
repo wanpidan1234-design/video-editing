@@ -1,0 +1,4 @@
+interface:
+  display_name: "访谈封面设计"
+  short_description: "从原片取帧，选择构图，重排双比例封面并在手机尺寸验收"
+  default_prompt: "使用 $cover-design 为这段访谈设计封面并核对发布预览。"
