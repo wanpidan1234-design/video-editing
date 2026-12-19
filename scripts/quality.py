@@ -27,12 +27,15 @@ def load_config(path, stage):
     if not isinstance(cfg, dict):
         raise ValueError("清单应为 JSON 对象")
     settings = ROOT / "work/qa-settings.json"
+    expected_account = None
     if (stage in ("preflight", "submit", "published", "readback", "metadata")
             and cfg.get("kind") in ("interview", "documentary") and settings.is_file()
             and path.is_relative_to(ROOT / "work")):
-        uid = read(settings).get("expected_uid")
+        profile = read(settings)
+        uid = profile.get("expected_uid")
         if uid is not None and str(cfg.get("expected_uid")) != str(uid):
             raise ValueError("预期 UID 与本机访谈授权配置不一致")
+        expected_account = profile.get("expected_account")
     base = path.parent
 
     def absolute(value):
@@ -55,6 +58,10 @@ def load_config(path, stage):
             cfg.pop(key, None)
         elif isinstance(cfg.get(key), str):
             cfg[key] = read(absolute(cfg[key]))
+    if expected_account is not None:
+        meta = cfg.get("metadata")
+        if not isinstance(meta, dict) or meta.get("account") != expected_account:
+            raise ValueError("投稿昵称与本机授权配置不一致")
     return cfg
 
 

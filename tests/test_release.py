@@ -72,6 +72,29 @@ class ReleaseTest(unittest.TestCase):
                 with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "UID"):
                     quality.load_config(self.manifest, stage)
 
+    def test_local_account_inline_and_external_metadata(self):
+        work = self.path / "work"
+        work.mkdir()
+        settings = work / "qa-settings.json"
+        self.manifest = work / "qa.json"
+        (work / "meta.json").write_text(json.dumps(self.meta), encoding="utf-8")
+        with patch.object(quality, "ROOT", self.path):
+            for kind, metadata in (("interview", self.meta), ("documentary", "meta.json")):
+                self.cfg.update(kind=kind, metadata=metadata)
+                self.write_config()
+                for profile in (dict(expected_uid=123), dict(expected_uid=123, expected_account="示例")):
+                    settings.write_text(json.dumps(profile), encoding="utf-8")
+                    cfg = quality.load_config(self.manifest, "submit")
+                    self.assertEqual(cfg["metadata"], self.meta)
+                settings.write_text(json.dumps(dict(expected_uid=123, expected_account="示例二")), encoding="utf-8")
+                for stage in ("metadata", "preflight", "submit", "published", "readback"):
+                    with self.subTest(kind=kind, stage=stage), self.assertRaisesRegex(ValueError, "昵称"):
+                        quality.load_config(self.manifest, stage)
+                self.assertNotIn("metadata", quality.load_config(self.manifest, "media"))
+            self.cfg["kind"] = "news"
+            self.write_config()
+            self.assertEqual(quality.load_config(self.manifest, "metadata")["metadata"], self.meta)
+
     def test_review_and_readback(self):
         self.cfg["form"].update(tags=["不相干"], covers_checked=False)
         self.cfg["rights"] = "restricted"
