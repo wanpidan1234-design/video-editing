@@ -1,6 +1,6 @@
 ---
 name: translate-video
-description: 从视频链接或本地文件制作中英双语字幕视频。适用于追溯转载片源、选取可获取的高清完整版本、翻译与校订时间轴、导出 SRT 和烧录字幕、调整已有字幕样式，以及按指定目的地交付。
+description: 从视频链接或本地文件制作中英双语字幕视频。支持高清选源、离线转写、小模型分批翻译与续做、字幕避让、烧录及验收。
 ---
 
 # 视频翻译与双语字幕
@@ -8,6 +8,46 @@ description: 从视频链接或本地文件制作中英双语字幕视频。适�
 项目内译制先读[封面与成片制作规范](../../../制作规范.md)。双语字幕直接叠在原视频有效画面内。沿用原画构图和显示比例，遇姓名条或原有硬字幕，按镜头移动字幕或调整断行；禁止为放字幕扩画布、加固定通栏或把原画缩进画布。改版用干净原片与定稿时间轴重导，抽查普通镜头和最易遮挡的镜头，逐一对照原片与成片的四边、主体大小及字幕落点。
 
 优先使用用户指定的剪辑版本。用户要求找原片时，区分首播机构、收录网页和媒体托管方，记录实际取得的版本、时长和清晰度。默认交付原声、中上英下的同色白字黑描边 MP4 和 UTF-8 双语 SRT；需要原版时保留下载的原文件。
+
+## 小模型快速制作
+
+在项目根目录执行。先看本期本机记录，复用核实过的同版原片、时间轴和译稿。已有定稿直接用原字幕和译稿跑 build。新片只需把以下路径换成本期路径，每批只读任务文件、必要术语和疑点片段。下载母版时可并行核实术语、用同剪辑参考版转写和选帧。交付前核对两版时长、帧数及首中尾声音是否对齐。
+
+1. 按下文选源，有同剪辑字幕直接使用。缺字幕时用装有 faster-whisper、NumPy 的 Python 执行下列转写。默认使用本机缓存的 small 模型、CPU int8 和第一条音轨。可用 `--model` 指定本地模型目录，`--audio-index` 选音轨，`--language auto` 自动识别。只在本地加载模型。先看 `source.asr.json` 中的 `review`，对照原画、原声与 `words` 校正低置信词和断句。检查长空白和画面硬字幕，必要时局部复转。
+
+   ```powershell
+   $tools = '.agents/skills/translate-video/scripts'
+   $asrPython = 'python'
+   if (Test-Path -LiteralPath work/asr-python.txt) {
+       $asrPython = (Get-Content -LiteralPath work/asr-python.txt -Raw -Encoding UTF8).Trim()
+   }
+   & $asrPython -X utf8 "$tools/transcribe.py" work/episode/source.mp4 work/episode/source.srt --language en
+   ```
+
+   使用独立转写环境时，可将已核实的 Python 可执行文件路径单独一行存入本机 `work/asr-python.txt`。按需用 `--prompt` 传入本期核实过的专名。
+
+2. 英文源默认每批 40 条，前后各附最多两条只读上下文。每个小模型领取一个独立的 `0001.json` 等任务，只写该任务指定的 `0001.reply.json`。不同批次可并行。脚本负责编号、时间和原文，模型负责翻译和判断。三方审校同样可按批进行，修订后重点复查改动和相邻对白。
+
+   ```powershell
+   $tools = '.agents/skills/translate-video/scripts'
+   $captions = 'work/episode/source.srt'
+   $jobs = 'work/episode/batches'
+   python -X utf8 "$tools/batches.py" split $captions $jobs --size 40
+   python -X utf8 "$tools/batches.py" status $captions $jobs
+   ```
+
+   `lines` 的每项依次为开始时间、持续毫秒、原文。回复只写编号与中文，例如 `{"1":"开始检查","2":{"zh":"准备好了吗？","en":"Are you ready?"}}`。英文纠错或非英语源才需逐条提供 `en`。续做用 status 查缺漏，只补错误批次。编号缺失、重复、多余、空译文或源时间轴变化都会阻止合并。修改源字幕后另建目录，逐条核对再复用译文。
+
+3. 合并到新文件，跨批检查上下句，参照下文合并碎句、完成三方审校。先用 `--subs-only` 快检，按报告复核后再烧录。姓名条或硬字幕用可重复的 `--lift 起秒 止秒 底边距`，每条相交字幕整体避让，最后一个相交区间优先。也可在定稿行内写 `margin_v`，0 表示沿用全局边距，单位按 720 高的画布计算。记录本期参数。
+
+   ```powershell
+   $draft = 'work/episode/translation.json'
+   python -X utf8 "$tools/batches.py" join $captions $jobs $draft
+   python -X utf8 "$tools/subtitles.py" build $captions $draft work/episode/source.mp4 work/episode/check --subs-only
+   python -X utf8 "$tools/subtitles.py" build $captions $draft work/episode/source.mp4 outputs/episode --deep
+   ```
+
+   `--deep` 全片解码并输出 `media-qa.json`，用同一组避让参数预览与定稿。通过[无字封面脚本](../cover-design/SKILL.md)的 `--candidates` 分别抽取原片和成片相同时间点，优先实看起止、姓名条、硬字幕、密集台词和报告警告。封面只从干净原片选。把本期脚本输出、疑点和审校结果留在本机。
 
 ## 自动检查
 

@@ -100,6 +100,10 @@ def media_info(path):
 
 def translated_events(cues, path, duration):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
+    return validate_events(cues, data, duration)
+
+
+def validate_events(cues, data, duration):
     if data.get("source_sha256") != fingerprint(cues):
         raise ValueError("Translation belongs to different source captions")
     next_id = 1
@@ -164,7 +168,7 @@ def screen_line(line):
     return text + suffix
 
 
-def write_subtitles(folder, events, width, args):
+def write_subtitles(folder, events, width, args, *, margins=None):
     rgb = args.color.removeprefix("#")
     if not re.fullmatch(r"[0-9A-Fa-f]{6}", rgb):
         raise ValueError("Use a six-digit RGB color such as #FFFFFF")
@@ -193,7 +197,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             zh_ass = r"\N".join(map(literal, zh.splitlines()))
             en_ass = r"\N".join(map(literal, en.splitlines()))
             text = rf"{zh_ass}\N{{\fnSegoe UI\fs{args.en_size}\b0}}{en_ass}"
-            ass.write(f"Dialogue: 0,{stamp(start, True)},{stamp(end, True)},Dual,,0,0,0,,{text}\n")
+            margin = margins[i - 1] if margins is not None else 0
+            if type(margin) is not int or not 0 <= margin < 720:
+                raise ValueError(f"Invalid margin_v at cue {i}, expected 0..719")
+            ass.write(f"Dialogue: 0,{stamp(start, True)},{stamp(end, True)},Dual,,0,0,{margin},,{text}\n")
 
 
 def build(args):
@@ -207,12 +214,21 @@ def build(args):
         raise ValueError("Font sizes must be positive and margin must be in [0,720)")
     source = args.video.resolve(strict=True)
     video_index, audio, duration, width = media_info(source)
-    events = translated_events(read_cues(args.captions), args.translation, duration)
+    data = json.loads(args.translation.read_text(encoding="utf-8-sig"))
+    events = validate_events(read_cues(args.captions), data, duration)
+    margins = [row.get("margin_v", 0) for row in data["rows"]]
+    for start, end, value in getattr(args, "lift", []):
+        if not (0 <= start < end and end <= duration / 1000 + .005 and
+                value.is_integer() and 0 < value < 720):
+            raise ValueError("--lift requires start/end seconds within the video and a margin of 1..719")
+        for i, (begin, finish, _, _) in enumerate(events):
+            if begin < end * 1000 and finish > start * 1000:
+                margins[i] = int(value)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         folder = Path(tmp) / "result"
         folder.mkdir()
-        write_subtitles(folder, events, width, args)
+        write_subtitles(folder, events, width, args, margins=margins)
         config = dict(srt=folder / "bilingual.srt", ass=folder / "bilingual.ass",
                       editable=args.translation, duration=duration / 1000)
         quality.require("subtitles", config)
@@ -227,7 +243,15 @@ def build(args):
             subprocess.run(cmd + ["-movflags", "+faststart", "bilingual.mp4"], cwd=folder, check=True)
             config.update(original=source, video=folder / "bilingual.mp4",
                           mode="transcode" if args.aac else "full", audio_index=args.audio_index)
-            quality.require("media", config)
+            if getattr(args, "deep", False):
+                result = quality.run("media", config, deep=True)
+                quality.show(result)
+                if not result["ok"]:
+                    raise ValueError("Deep media check failed")
+                (folder / "media-qa.json").write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            else:
+                quality.require("media", config)
         folder.rename(args.output)
     print(f"Exported {len(events)} bilingual cues: {args.output}")
 
@@ -242,7 +266,12 @@ def main():
         command.add_argument("translation", type=Path)
     render.add_argument("video", type=Path)
     render.add_argument("output", type=Path)
-    render.add_argument("--subs-only", action="store_true")
+    mode = render.add_mutually_exclusive_group()
+    mode.add_argument("--subs-only", action="store_true")
+    mode.add_argument("--deep", action="store_true", help="Decode the entire export and save media-qa.json")
+    render.add_argument("--lift", nargs=3, type=float, action="append", default=[],
+                        metavar=("START", "END", "MARGIN"),
+                        help="Set bottom margin for cues overlapping this interval in seconds. Repeatable.")
     render.add_argument("--color", default="#FFFFFF", help="Shared RGB text color")
     render.add_argument("--margin", type=int, default=36, help="Bottom margin on a 720-unit canvas")
     render.add_argument("--zh-size", type=int, default=35)
