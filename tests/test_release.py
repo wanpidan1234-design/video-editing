@@ -36,6 +36,42 @@ class ReleaseTest(unittest.TestCase):
     def write_config(self):
         self.manifest.write_text(json.dumps(self.cfg), encoding="utf-8")
 
+    def test_documentary_submission(self):
+        self.cfg["kind"] = "documentary"
+        del self.cfg["record_id"]
+        self.meta.update(participants=["示例制片厂"], date_basis="premiere",
+                         description="2000年1月1日，示例制片厂首发这部纪录片。\n官方原片：" + URL)
+        self.cfg["form"] = dict(self.meta, covers_checked=True)
+        self.write_config()
+        with patch.object(quality.qa_media, "check", return_value=3), \
+                patch.object(quality.qa_media, "_probe", return_value=({"height": 180}, {}, 3)), \
+                patch.object(quality.qa_subtitles, "check"):
+            cfg = quality.load_config(self.manifest, "submit")
+            self.assertEqual(quality.run("submit", cfg)["errors"], [])
+            cfg.update(mode="audio", rights="restricted", source="", covers={})
+            cfg["reviews"].pop("domain")
+            cfg["metadata"].update(date="", participants=[], copyright=1)
+            cfg["form"]["covers_checked"] = False
+            errors = {i["code"] for i in quality.run("submit", cfg)["errors"]}
+            self.assertTrue({"source.audio", "source", "rights", "reviews", "covers", "metadata.date",
+                             "metadata.participants", "metadata.copyright", "form.covers"} <= errors)
+        self.cfg["record_id"] = "example"
+        self.write_config()
+        with self.assertRaisesRegex(ValueError, "访谈登记不符"):
+            history.gate(dict(id="example", status="提交中"), dict(status="制作中"), self.manifest)
+
+    def test_documentary_account(self):
+        work = self.path / "work"
+        work.mkdir()
+        (work / "qa-settings.json").write_text(json.dumps(dict(expected_uid=456)), encoding="utf-8")
+        self.manifest = work / "qa.json"
+        self.cfg["kind"] = "documentary"
+        self.write_config()
+        with patch.object(quality, "ROOT", self.path):
+            for stage in ("metadata", "preflight", "submit", "published", "readback"):
+                with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "UID"):
+                    quality.load_config(self.manifest, stage)
+
     def test_review_and_readback(self):
         self.cfg["form"].update(tags=["不相干"], covers_checked=False)
         self.cfg["rights"] = "restricted"

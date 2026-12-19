@@ -28,7 +28,7 @@ def load_config(path, stage):
         raise ValueError("清单应为 JSON 对象")
     settings = ROOT / "work/qa-settings.json"
     if (stage in ("preflight", "submit", "published", "readback", "metadata")
-            and cfg.get("kind") == "interview" and settings.is_file()
+            and cfg.get("kind") in ("interview", "documentary") and settings.is_file()
             and path.is_relative_to(ROOT / "work")):
         uid = read(settings).get("expected_uid")
         if uid is not None and str(cfg.get("expected_uid")) != str(uid):
@@ -64,8 +64,8 @@ def _link(url):
 
 
 def production(cfg, error, warn):
-    if cfg.get("kind") not in ("interview", "news"):
-        error("kind", "请选择 interview 或 news")
+    if cfg.get("kind") not in ("interview", "documentary", "news"):
+        error("kind", "请选择 interview、documentary 或 news")
     if not cfg.get("editable"):
         error("editable", "缺少可编辑双语稿")
     paths = set()
@@ -85,7 +85,7 @@ def production(cfg, error, warn):
     if cfg.get("mode") == "audio" and cfg.get("kind") == "news":
         return
     if cfg.get("mode") == "audio":
-        error("source.audio", "完整访谈应有视频原画")
+        error("source.audio", "访谈和纪录片应有视频原画")
         return
     heights = cfg.get("available_heights")
     if not isinstance(heights, list) or not heights or not all(type(h) is int and h > 0 for h in heights):
