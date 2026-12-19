@@ -11,12 +11,14 @@ description: 从访谈、演示、纪录片或新闻原片选帧，用脚本生�
 
 默认交付纯画面，标题、短问题、姓名和日期写在投稿标题或简介。用干净原片，优先找没有硬字幕、姓名条、节目大字或水印干扰的帧。脚本只取帧、裁切和缩放。先实看原画中的文字，必要时换帧，保留必要署名。
 
-从项目根目录执行，依赖带有 scale、crop 和 tile 的 FFmpeg。候选秒数按片中动作选择，定稿用原片重取。候选和定稿可用同一目录，再次出图用新目录。
+从项目根目录执行，依赖带有 scale、crop 和 tile 的 FFmpeg。候选秒数按片中动作选择，定稿用原片重取。候选和定稿可用同一目录，再次出图用新目录。 多机位筛选和构图比较见[封面制作艺术家](../cover-artist/SKILL.md)。
 
 ```powershell
 $cover = '.agents/skills/cover-design/scripts/covers.py'
 python -X utf8 $cover work/episode/source.mp4 work/episode/cover --candidates 10 12.5 15 17.5
 python -X utf8 $cover work/episode/source.mp4 work/episode/cover --at 12.5 --center 0.5 0.5 --center-4x3 0.55 0.5 --zoom 1.2
+# 已经选定静态原图时，直接用这一条定稿
+python -X utf8 $cover work/episode/still.jpg work/episode/still-cover --at 0
 ```
 
 - `candidates.jpg` 按输入顺序从左至右逐行排列，记录对应秒数。用户要看多张图时，按要求的数量和顺序展示，编号放在图片外。

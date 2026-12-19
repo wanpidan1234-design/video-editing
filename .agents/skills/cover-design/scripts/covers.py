@@ -21,7 +21,9 @@ def render(folder, name, *args):
 
 def extract(folder, source, second, name, filters):
     try:
-        render(folder, name, "-ss", f"{second:.6f}", "-i", source,
+        # Some single-image demuxers return EOF on an explicit seek to zero.
+        seek = ["-ss", f"{second:.6f}"] if second else []
+        render(folder, name, *seek, "-i", source,
                "-map", "0:V:0", "-vf", filters)
     except subprocess.CalledProcessError:
         raise SystemExit(f"{second:g} 秒取帧失败，请检查视频和时间范围。") from None
@@ -68,7 +70,7 @@ def covers(folder, source, second, centers, zoom):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="本地原片")
+    parser.add_argument("source", type=Path, help="本地原片或静态原图（用 --at 0）")
     parser.add_argument("out", type=Path, help="输出目录，同名文件不会覆盖")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--at", type=float, help="定稿原帧秒数")

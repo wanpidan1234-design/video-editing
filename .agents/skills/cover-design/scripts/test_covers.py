@@ -45,6 +45,15 @@ class CoverTests(unittest.TestCase):
         self.assertGreater(min(self.pixels("cover-4x3.jpg", 1200, 900)[2::3]), 230)
         self.pixels("preview.jpg", 880, 400)
 
+    def test_single_jpeg(self):
+        image = self.out / "still.jpg"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.source,
+                        "-frames:v", "1", "-update", "1", image], check=True)
+        self.source = image
+        self.run_cli("--at", "0")
+        self.pixels("source-frame.png", 320, 180)
+        self.pixels("cover-4x3.jpg", 1200, 900)
+
     def test_candidates_and_existing_output(self):
         self.run_cli("--candidates", "0", "0.5")
         self.pixels("candidates.jpg", 652, 188)

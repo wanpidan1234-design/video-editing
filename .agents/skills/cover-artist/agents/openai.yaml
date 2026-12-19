@@ -1,0 +1,4 @@
+interface:
+  display_name: "封面制作艺术家"
+  short_description: "从真实素材挑选有表现力的瞬间，制作并检查双比例无字封面"
+  default_prompt: "请用 $cover-artist 比较本期候选画面，选出一张并制作双比例无字封面。"

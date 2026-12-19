@@ -11,7 +11,9 @@
 | [项目工作约定](AGENTS.md) | 访谈选片与投稿、战争新闻巡检与群内交付 |
 | [自动检查用法](docs/自动检查.md) | 字幕、音画、投稿、登记、播报、日报及提交前检查 |
 | [视频翻译技能](.agents/skills/translate-video/SKILL.md) | 选源、离线转写、小模型分批翻译与续做、审校和烧录 |
+| [封面制作艺术家](.agents/skills/cover-artist/SKILL.md) | 多机位选图、相似画面筛选、构图与定稿 |
 | [无字封面技能](.agents/skills/cover-design/SKILL.md) | 从原片选帧、双比例裁切和手机预览 |
+| [标题和简介文学家](.agents/skills/title-description-writer/SKILL.md) | 从成片提炼看点、撰写标题与简介、核实内容范围 |
 | [B 站投稿技能](.agents/skills/bilibili-publish/SKILL.md) | 封面、创作声明、审核及原稿修订 |
 | [本地登记簿用法](library/README.md) | 在自己的机器上维护历史列表、主题知识库和制作经验 |
 
