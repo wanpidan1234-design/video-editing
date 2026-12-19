@@ -8,6 +8,7 @@ import html
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -232,12 +233,21 @@ def build(args):
         config = dict(srt=folder / "bilingual.srt", ass=folder / "bilingual.ass",
                       editable=args.translation, duration=duration / 1000)
         quality.require("subtitles", config)
+        burn = "bilingual.ass"
+        if getattr(args, "screen_text", None):
+            plan = json.loads(args.screen_text.read_text(encoding="utf-8-sig"))
+            tool = Path(__file__).resolve().parents[2] / "translation-editor/scripts/screen_ass.py"
+            compose = runpy.run_path(str(tool))["build"]
+            rendered, count = compose(config["ass"].read_text(encoding="utf-8-sig"), plan, duration)
+            burn = "render.ass"
+            (folder / burn).write_text(rendered, encoding="utf-8-sig")
+            print(f"Added {len(plan)} screen translations, retaining {count} on-screen English cues")
         if not args.subs_only:
             if not 0 <= args.audio_index < len(audio):
                 raise ValueError("Requested audio stream is unavailable")
             cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
                    "-map", f"0:{video_index}", "-map", f"0:a:{args.audio_index}", "-vf",
-                   "ass=bilingual.ass,pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                   f"ass={burn},pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
                    "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "17"]
             cmd += ["-c:a", "aac", "-b:a", "192k"] if args.aac else ["-c:a", "copy"]
             subprocess.run(cmd + ["-movflags", "+faststart", "bilingual.mp4"], cwd=folder, check=True)
@@ -273,6 +283,7 @@ def main():
                         metavar=("START", "END", "MARGIN"),
                         help="Set bottom margin for cues overlapping this interval in seconds. Repeatable.")
     render.add_argument("--color", default="#FFFFFF", help="Shared RGB text color")
+    render.add_argument("--screen-text", type=Path, help="Reviewed translation-editor JSON for a separate render.ass")
     render.add_argument("--margin", type=int, default=36, help="Bottom margin on a 720-unit canvas")
     render.add_argument("--zh-size", type=int, default=35)
     render.add_argument("--en-size", type=int, default=26)

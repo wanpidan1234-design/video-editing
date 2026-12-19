@@ -1,0 +1,4 @@
+interface:
+  display_name: "翻译总编"
+  short_description: "统一译文风格和术语，逐镜核对原生字幕、人物职务与画面字卡"
+  default_prompt: "请用 $translation-editor 复核本期对白、职务和画面文字，按原片样式补齐中文并检查漏译、重复和遮挡。"

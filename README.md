@@ -10,7 +10,8 @@
 | [B 站新闻信源核验与发布判断](docs/B站新闻信源核验与发布判断.md) | 区分媒体来源、转载条件、公开样本和实际审核结论 |
 | [项目工作约定](AGENTS.md) | 访谈选片与投稿、战争新闻巡检与群内交付 |
 | [自动检查用法](docs/自动检查.md) | 字幕、音画、投稿、登记、播报、日报及提交前检查 |
-| [视频翻译技能](.agents/skills/translate-video/SKILL.md) | 选源、离线转写、小模型分批翻译与续做、审校和烧录 |
+| [翻译总编](.agents/skills/translation-editor/SKILL.md) | 译文风格、术语与分场景处理，包括英文硬字幕、人物职务和字卡 |
+| [视频翻译技能](.agents/skills/translate-video/SKILL.md) | 选源、离线转写、分批翻译与续做、字幕排版、审校和烧录 |
 | [封面制作艺术家](.agents/skills/cover-artist/SKILL.md) | 多机位选图、相似画面筛选、构图与定稿 |
 | [无字封面技能](.agents/skills/cover-design/SKILL.md) | 从原片选帧、双比例裁切和手机预览 |
 | [标题和简介文学家](.agents/skills/title-description-writer/SKILL.md) | 从成片提炼看点、撰写标题与简介、核实内容范围 |
