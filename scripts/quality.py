@@ -43,7 +43,7 @@ def load_config(path, stage):
             raise ValueError("文件路径为空或格式错误")
         return str((base / value).resolve())
 
-    for k in ("original", "video", "srt", "ass", "editable", "full_backup"):
+    for k in ("original", "video", "srt", "ass", "render_ass", "editable", "full_backup"):
         if k in cfg:
             cfg[k] = absolute(cfg[k])
     for k in ("reviews", "covers"):

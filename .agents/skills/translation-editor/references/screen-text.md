@@ -62,4 +62,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Check the export' }
 
 只需要从已有独立稿制作烧录文件时，也可单独运行 `python -X utf8 .agents/skills/translation-editor/scripts/screen_ass.py work/episode/check/bilingual.ass work/episode/screen.json work/episode/render.ass`。使用原始 Dual 双语稿，不能传旧烧录稿。独立命令不读取视频时长，正式制作优先用上面的 `build` 检查时间越界和音轨。
 
-把 `qa.json` 的视频指向实际成片，字幕和可编辑稿指向同期完整双语版。另存画面清单和烧录稿。执行[自动检查](../../../../docs/自动检查.md)，再逐处查看成片。每次避让核对冲突前一帧、首帧、末帧和恢复首帧，正常速度连播，检查中英是否一起移动、能否及时归位。另查英文首尾、硬切、淡入、短答及手机可读性。
+把 `qa.json` 的视频指向实际成片，字幕和可编辑稿指向同期完整双语版，`render_ass` 指向本次烧录稿。另存画面清单。执行[自动检查](../../../../docs/自动检查.md)，再逐处查看成片。每次避让核对冲突前一帧、首帧、末帧和恢复首帧，正常速度连播，检查中英是否一起移动、能否及时归位。另查英文首尾、硬切、淡入、短答及手机可读性。

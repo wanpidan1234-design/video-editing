@@ -87,6 +87,74 @@ class TimedPositionTests(unittest.TestCase):
                 timed_ranges([item], "--lift", 3000, 1, 719)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_high_rate_export_uses_frame_boundaries_and_preserves_screen_fade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source, draft, screen, video, out = [folder / name for name in
+                                                 ("in.srt", "draft.json", "screen.json", "in.mp4", "out")]
+            source.write_text("1\n00:00:00,000 --> 00:00:01,000\nReady?\n\n"
+                              "2\n00:00:01,000 --> 00:00:02,000\nDone\n", encoding="utf-8")
+            cli = [sys.executable, "-X", "utf8", str(SCRIPT)]
+            subprocess.run([*cli, "prepare", source, draft], check=True, capture_output=True)
+            data = json.loads(draft.read_bytes())
+            data["rows"][0]["zh"], data["rows"][1]["zh"] = "准备好了吗？", "完成"
+            draft.write_text(json.dumps(data), encoding="utf-8")
+            screen.write_text(json.dumps([
+                dict(kind="role", start=.2, end=.5, x=640, y=120, en="Engineer", zh="工程师", fade=100),
+                dict(kind="hard", cue=2, start=1, end=2, x=640, y=480, en="Done", zh="完成"),
+            ]), encoding="utf-8")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=120:d=2",
+                            "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-c:a", "aac", video],
+                           check=True)
+            result = subprocess.run([*cli, "build", source, draft, video, out, "--screen-text", screen,
+                                     "--shift", ".258333", ".458333", "120", "--lift", ".258333", ".458333", "80",
+                                     "--shift", ".500000", ".508333", "-120", "--shift", "1.1", "1.9", "120"],
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"subtitle.position_flash", result.stderr)
+            self.assertIn(b"00:00:00,500", result.stderr)
+            self.assertIn(b"00:00:00,508", result.stderr)
+            self.assertEqual(len(dialogues((out / "bilingual.ass").read_text(encoding="utf-8-sig"))), 2)
+            self.assertIn("Done", (out / "bilingual.srt").read_text(encoding="utf-8-sig"))
+            preview = (out / "render.ass").read_text(encoding="utf-8-sig")
+            self.assertNotIn("Done", preview)
+            self.assertTrue(all(row[1] < row[2] for row in dialogues(preview)))
+            final = out / "bilingual.mp4"
+            probe = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                     "stream=duration,avg_frame_rate:frame=pts_time", "-of", "json"]
+            self.assertEqual(subprocess.check_output([*probe, video]), subprocess.check_output([*probe, final]))
+            raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", final, "-f",
+                                           "rawvideo", "-pix_fmt", "gray", "-fps_mode", "passthrough", "-"])
+            size = 320 * 180
+            self.assertEqual(len(raw), 240 * size)
+            for n in range(120):
+                frame = raw[n*size:(n+1)*size]
+                pixels = [i for i in range(140*320, size) if frame[i] > 160]
+                xs = [i % 320 for i in pixels]
+                shifted = 31 <= n <= 54
+                center, bottom = (min(xs) + max(xs)) / 2, max(pixels) // 320
+                if n == 0:
+                    x, y = center, bottom
+                self.assertAlmostEqual(center - x, 30 if shifted else -30 if n == 60 else 0, delta=2, msg=n)
+                self.assertAlmostEqual(y - bottom, 11 if shifted else 0, delta=2, msg=n)
+            peak = max(raw[36*size:36*size + 60*320])
+            self.assertGreater(peak, 160)
+            for n, level in [(24, 0), (30, peak/2), (54, peak/2), (60, 0)]:
+                self.assertAlmostEqual(max(raw[n*size:n*size + 60*320]), level, delta=20, msg=n)
+            hard = raw[180*size:181*size]
+            self.assertGreater(max(hard[110*320:130*320]), 180)
+            self.assertLess(max(hard[140*320:]), 40)
+
+            data["rows"][0]["margin_v"] = 100
+            draft.write_text(json.dumps(data), encoding="utf-8")
+            card = json.loads(screen.read_bytes())[0]
+            screen.write_text(json.dumps([card]), encoding="utf-8")
+            check = subprocess.run([*cli, "build", source, draft, video, folder / "screen-only",
+                                    "--screen-text", screen, "--subs-only"], capture_output=True)
+            self.assertEqual(check.returncode, 0, check.stderr)
+            self.assertNotIn(b"subtitle.position_flash", check.stderr)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
     def test_cli_preserves_independent_cues_and_actual_frame_positions(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

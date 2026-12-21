@@ -15,6 +15,7 @@ screen_line = _renderer["screen_line"]
 milliseconds = _renderer["milliseconds"]
 HAN = re.compile(r"[\u3400-\u9fff\U00020000-\U000323af]")
 OVERRIDE = re.compile(r"(?<!\\)\{[^{}]*\}")
+MARGINS = ("MarginL", "MarginR", "MarginV")
 DUAL_ENGLISH = _renderer["DUAL_ENGLISH"]
 
 
@@ -114,8 +115,14 @@ def _editable(n, row, start, end, lines, error):
         error("subtitle.editable_text", f"editable #{n} 文本与 SRT 不符")
 
 
+def _anchor(width, height, alignment, left, right, vertical):
+    x = (left, (width + left - right) / 2, width - right)[(alignment - 1) % 3]
+    y = height - vertical if alignment <= 3 else height / 2 if alignment <= 6 else vertical
+    return alignment, x, y
+
+
 def _layout(n, event, style, width, height, lines, error, warn):
-    left, right, vertical = [int(event[k]) or int(style[k]) for k in ("MarginL", "MarginR", "MarginV")]
+    left, right, vertical = [int(event[k]) or int(style[k]) for k in MARGINS]
     size = float(style["Fontsize"])
     if (not math.isfinite(size) or size <= 0 or int(style["Alignment"]) not in range(1, 10)
             or min(left, right, vertical) < 0 or left + right >= width or vertical >= height):
@@ -131,8 +138,10 @@ def _layout(n, event, style, width, height, lines, error, warn):
     if (not colour.endswith("FFFFFF") or colour.startswith("FF") and len(colour) == 8
             or re.search(r"\\(?:1?c|alpha|1a)&H", tags, re.I)):
         warn("subtitle.colour", f"ASS #{n} 复查白字、透明度与背景对比")
+    position = _anchor(width, height, alignment, left, right, vertical)
     for x, y in re.findall(r"\\pos\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)", tags):
-        if not (0 <= float(x) <= width and 0 <= float(y) <= height):
+        position = alignment, float(x), float(y)
+        if not (0 <= position[1] <= width and 0 <= position[2] <= height):
             error("subtitle.position", f"ASS #{n} 定位超出画布")
     sizes = [size] + [float(s) for s in re.findall(r"\\fs(\d+(?:\.\d+)?)", tags)]
     scale = float((re.findall(r"\\fscx(\d+(?:\.\d+)?)", tags) or [style["ScaleX"]])[-1]) / 100
@@ -164,6 +173,44 @@ def _layout(n, event, style, width, height, lines, error, warn):
         if em * (size if english or HAN.search(line) else sizes[-1]) * scale > width - left - right:
             warn("subtitle.width", f"ASS #{n} 估算行宽超出可用区域，实看折行或截字")
             break
+    return position
+
+
+def _render_layout(text, error, warn, scale=1):
+    if type(scale) is not int or scale not in (1, 10):
+        raise ValueError("烧录稿时间倍率必须是 1 或 10")
+    width, height, styles, events = _ass(text)
+    dialogues = [(n, e) for n, e in enumerate(events, 1) if e["Layer"] == "0" and e["Style"] == "Dual"]
+    if not dialogues:
+        return
+    if "Dual" not in styles:
+        error("subtitle.style", "烧录稿 ASS 引用未定义样式 Dual")
+        return
+    style = styles["Dual"]
+    alignment = int(style["Alignment"])
+    default_margins = [int(style[k]) for k in MARGINS]
+    default = _anchor(width, height, alignment, *default_margins)
+    stamp = _renderer["stamp"]
+    runs = []
+    for n, event in dialogues:
+        start, end = (_ass_time(event[k]) // scale for k in ("Start", "End"))
+        margins = [int(event[k]) or int(style[k]) for k in MARGINS]
+        position = default
+        if margins != default_margins or re.search(r"\\(?:pos\(|an\d)", "".join(OVERRIDE.findall(event["Text"]))):
+            label = f"{n}（烧录稿 {stamp(start)}–{stamp(end)}）"
+            position = _layout(label, event, style, width, height, _plain(event["Text"]), error, warn)
+            if position is None:
+                continue
+        if runs and runs[-1][1:] == (start, position):
+            start = runs.pop()[0]
+        runs.append((start, end, position))
+
+    for i, (start, end, position) in enumerate(runs):
+        if position == default or not 0 < end - start < 120:
+            continue
+        if (i and runs[i - 1][1] == start) or (i + 1 < len(runs) and runs[i + 1][0] == end):
+            warn("subtitle.position_flash", f"烧录稿 {stamp(start, scale == 1)}–{stamp(end, scale == 1)} "
+                 "短时跳位，请逐帧复核避让起止和相邻画面")
 
 
 def check(config: dict, error, warn):
@@ -222,5 +269,7 @@ def check(config: dict, error, warn):
                 error("subtitle.style", f"ASS #{n} 引用未定义样式")
                 continue
             _layout(n, event, styles[event["Style"]], width, height, displayed, error, warn)
+        if config.get("render_ass"):
+            _render_layout(read("render_ass"), error, warn, config.get("render_time_scale", 1))
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
         error("subtitle.invalid", f"字幕读取或格式错误：{exc}")

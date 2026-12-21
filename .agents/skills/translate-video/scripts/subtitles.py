@@ -102,7 +102,9 @@ def media_info(path):
     if int(rotation) % 180 == 90:
         aspect = 1 / aspect
     audio = [s for s in data["streams"] if s["codec_type"] == "audio"]
-    return video["index"], audio, round(float(duration) * 1000), round(720 * aspect)
+    rates = [video.get(key) for key in ("r_frame_rate", "avg_frame_rate")]
+    high_rate = any(Fraction(rate) > 100 for rate in rates if rate and rate != "0/0")
+    return video["index"], audio, round(float(duration) * 1000), round(720 * aspect), high_rate
 
 
 def translated_events(cues, path, duration):
@@ -294,16 +296,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             ass.write(f"Dialogue: 0,{stamp(start, True)},{stamp(end, True)},Dual,,0,0,{margin},,{text}\n")
 
 
-def timed_ranges(ranges, option, duration, low, high):
+def timed_ranges(ranges, option, duration, low, high, *, scale=1):
     result = []
     for start, end, value in ranges:
         if not (all(math.isfinite(n) for n in (start, end, value))
                 and 0 <= start < end <= duration / 1000 + .005
                 and value == int(value) and low <= value <= high):
             raise ValueError(f"{option} requires start/end seconds within the video and an integer value of {low}..{high}")
-        # ASS only represents centiseconds. Use the preceding centisecond at a
-        # fractional frame time so the override is already active on that frame.
-        a, b = (int(Decimal(str(t)) * 100) for t in (start, end))
+        # Use the preceding tick so the override is active on a fractional frame.
+        a, b = (int(Decimal(str(t)) * 100 * scale) for t in (start, end))
         if a == b:
             raise ValueError(f"{option} interval is shorter than ASS timing precision")
         result.append((a, b, int(value)))
@@ -343,22 +344,31 @@ def fit_positioned_dialogue(text, width, zh_size, shift, bottom, time):
     return text
 
 
-def timed_render(text, lifts, shifts, default_margin):
+def timed_render(text, lifts, shifts, default_margin, *, scale=1, burn_dir=None):
     """Split only ordinary burn-in dialogues at the exact avoidance boundaries."""
-    output = []
+    output, moving, fixed, check = [], [], [], []
     lines = text.splitlines()
     width = next((int(line.split(":")[1]) for line in lines if line.startswith("PlayResX:")), 0)
     zh_size = next((float(line.split(",")[2]) for line in lines if line.startswith("Style: Dual,")), 35)
     for line in lines:
         if not line.startswith("Dialogue: 0,"):
             output.append(line)
+            if burn_dir is not None:
+                fixed.append(line)
+                check.append(line)
+                if not line.startswith("Dialogue:"):
+                    moving.append(line)
             continue
         fields = line.split(",", 9)
-        begin, finish = map(ass_centiseconds, fields[1:3])
+        begin, finish = (ass_centiseconds(t) * scale for t in fields[1:3])
         cue_lifts = [r for r in lifts if r[0] < finish and r[1] > begin]
         cue_shifts = [r for r in shifts if r[0] < finish and r[1] > begin]
         if not cue_lifts and not cue_shifts:
             output.append(line)
+            if burn_dir is not None:
+                fixed.append(line)
+                fields[1:3] = [stamp(t * 10, True) for t in (begin, finish)]
+                check.append(",".join(fields))
             continue
         boundaries = {begin, finish}
         for start, end, _ in cue_lifts + cue_shifts:
@@ -389,9 +399,18 @@ def timed_render(text, lifts, shifts, default_margin):
         fields[9] = fit_positioned_dialogue(fields[9], width, zh_size, max_shift, bottom, fields[1])
         for start, end, margins in pieces:
             segment = fields.copy()
-            segment[1:3] = [stamp(start * 10, True), stamp(end * 10, True)]
             segment[5:8] = margins
-            output.append(",".join(segment))
+            if burn_dir is not None:
+                segment[1:3] = [stamp(t * 10, True) for t in (start, end)]
+                moving.append(",".join(segment))
+                check.append(moving[-1])
+            # Keep the real-time sidecar valid when two edges share one ASS tick.
+            if start // scale < end // scale:
+                segment[1:3] = [stamp(t // scale * 10, True) for t in (start, end)]
+                output.append(",".join(segment))
+    if burn_dir is not None:
+        for name, rows in (("moving.ass", moving), ("fixed.ass", fixed), ("check.ass", check)):
+            (burn_dir / name).write_text("\n".join(rows) + "\n", encoding="utf-8-sig")
     return "\n".join(output) + "\n"
 
 
@@ -405,13 +424,14 @@ def build(args):
     if min(args.zh_size, args.en_size) < 1 or not 0 <= args.margin < 720:
         raise ValueError("Font sizes must be positive and margin must be in [0,720)")
     source = args.video.resolve(strict=True)
-    video_index, audio, duration, width = media_info(source)
+    video_index, audio, duration, width, high_rate = media_info(source)
     data = json.loads(args.translation.read_text(encoding="utf-8-sig"))
     events = validate_events(read_cues(args.captions), data, duration)
     margins = [row.get("margin_v", 0) for row in data["rows"]]
-    lifts = timed_ranges(getattr(args, "lift", []), "--lift", duration, 1, 719)
+    scale = 10 if high_rate else 1
+    lifts = timed_ranges(getattr(args, "lift", []), "--lift", duration, 1, 719, scale=scale)
     shift_limit = (width - 2 * HORIZONTAL_MARGIN - 1) // 2
-    shifts = timed_ranges(getattr(args, "shift", []), "--shift", duration, -shift_limit, shift_limit)
+    shifts = timed_ranges(getattr(args, "shift", []), "--shift", duration, -shift_limit, shift_limit, scale=scale)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         folder = Path(tmp) / "result"
@@ -419,7 +439,6 @@ def build(args):
         write_subtitles(folder, events, width, args, margins=margins)
         config = dict(srt=folder / "bilingual.srt", ass=folder / "bilingual.ass",
                       editable=args.translation, duration=duration / 1000)
-        quality.require("subtitles", config)
         burn = "bilingual.ass"
         rendered = config["ass"].read_text(encoding="utf-8-sig")
         if getattr(args, "screen_text", None):
@@ -429,17 +448,30 @@ def build(args):
             rendered, count = compose(rendered, plan, duration)
             burn = "render.ass"
             print(f"Added {len(plan)} screen translations, retaining {count} on-screen English cues")
+        precise = high_rate and bool(lifts or shifts)
         if lifts or shifts:
-            rendered = timed_render(rendered, lifts, shifts, args.margin)
+            rendered = timed_render(rendered, lifts, shifts, args.margin, scale=scale,
+                                    burn_dir=Path(tmp) if precise else None)
             burn = "render.ass"
+            if precise:
+                print("High frame rate: render.ass has 10 ms precision. Check exact positions in a full MP4 build.")
         if burn == "render.ass":
             (folder / burn).write_text(rendered, encoding="utf-8-sig")
+            config["render_ass"] = Path(tmp) / "check.ass" if precise else folder / burn
+            if precise:
+                config["render_time_scale"] = scale
+        quality.require("subtitles", config)
         if not args.subs_only:
             if not 0 <= args.audio_index < len(audio):
                 raise ValueError("Requested audio stream is unavailable")
+            # Stretch only the moving dialogues to give libass millisecond resolution.
+            # One input tick prevents floating-point truncation at an exact edge.
+            # Undo both operations before screen fades, ordinary cues and encoding.
+            overlay = (f"setpts=PTS*{scale}+1,ass=../moving.ass,setpts=(PTS-1)/{scale},ass=../fixed.ass"
+                       if precise else f"ass={burn}")
             cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
                    "-map", f"0:{video_index}", "-map", f"0:a:{args.audio_index}", "-vf",
-                   f"ass={burn},pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                   f"{overlay},pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
                    "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "17"]
             cmd += ["-c:a", "aac", "-b:a", "192k"] if args.aac else ["-c:a", "copy"]
             subprocess.run(cmd + ["-movflags", "+faststart", "bilingual.mp4"], cwd=folder, check=True)
