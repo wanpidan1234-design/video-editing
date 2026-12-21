@@ -2,16 +2,20 @@
 
 import argparse
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 import hashlib
 import html
 import json
+import math
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,8 @@ class Cue:
 STAMP = r"(?:\d{2,}:)?[0-5]\d:[0-5]\d[.,]\d{3}"
 TIMING = re.compile(rf"({STAMP})\s+-->\s+({STAMP})(?:[ \t].*)?")
 TAGS = re.compile(r"</?(?:i|b|u|font|c|v|lang|ruby|rt)(?:[.\s][^>]*)?>|<" + STAMP + ">", re.I)
+HORIZONTAL_MARGIN = 30
+DUAL_ENGLISH = re.compile(r"\\N\{\\fnSegoe UI\\fs(\d+(?:\.\d+)?)\\b0\}")
 
 
 def milliseconds(stamp):
@@ -169,6 +175,86 @@ def screen_line(line):
     return text + suffix
 
 
+ENGLISH_MIN_SIZE = 22
+WIDTH_SAFETY = 8
+ENGLISH_SPLIT_HINT = ("split the editable cue at a natural speech boundary, or split the source "
+                      "caption and rerun prepare if it contains only one source cue")
+
+
+@lru_cache(maxsize=2)
+def _font(filename):
+    try:
+        from PIL import ImageFont
+        return ImageFont.truetype(filename, 260 if filename == "segoeui.ttf" else 350)
+    except (ImportError, OSError):
+        return None
+
+
+def _estimated_english_advance(text):
+    groups = ((.21, "Iil !.,:;'’"), (.27, "fjrtJ()[]"),
+              (.38, "aceksvxyzEFLSPTY?-/"), (.45, "bdghnopquABCKRXZ"),
+              (.54, "DGHNOUQVw"), (.67, "mMW@%&—"))
+    widths = {char: advance for advance, chars in groups for char in chars}
+    return sum(0 if unicodedata.combining(char) else
+               .82 if unicodedata.east_asian_width(char) in "WF" else
+               widths.get(char, .42) for char in text)
+
+
+def english_advance(text):
+    """Measure regular Segoe UI in ASS font-size units, with an optional PIL."""
+    font = _font("segoeui.ttf")
+    if font is None:
+        return _estimated_english_advance(text)
+    # The ASS font size is based on ascent + descent, unlike Pillow's point size.
+    height = sum(font.getmetrics())
+    advance = font.getlength(text) / height
+    # Segoe UI may lack ideographs or emoji that libass supplies from another font.
+    return advance + sum(max(0, .82 - font.getlength(char) / height) for char in text
+                         if unicodedata.east_asian_width(char) in "WF")
+
+
+def chinese_advance(text):
+    font = _font("msyhbd.ttc")
+    if font is None:
+        return sum(1 if unicodedata.east_asian_width(c) in "WF" else .55 for c in text)
+    return font.getlength(text) / sum(font.getmetrics())
+
+
+def available_width(width, left=HORIZONTAL_MARGIN, right=HORIZONTAL_MARGIN):
+    return max(0, width - left - right - WIDTH_SAFETY)
+
+
+def fit_english(text, width, size):
+    """Retain hand breaks, or wrap to two English lines if a single one is too long."""
+    available = available_width(width)
+    minimum = min(size, ENGLISH_MIN_SIZE)
+
+    def fitting_size(lines):
+        longest = max(map(english_advance, lines))
+        return min(size, math.floor(available / longest)) if longest else size
+
+    lines = text.splitlines()
+    if len(lines) > 2:
+        raise ValueError(f"English exceeds two lines; {ENGLISH_SPLIT_HINT}")
+    fitted = fitting_size(lines)
+    if fitted >= minimum:
+        return text, fitted
+    if len(lines) == 1:
+        alternatives = []
+        for split in re.finditer(r"\s+", text):
+            pair = (screen_line(text[:split.start()]), text[split.end():])
+            if all(pair):
+                fitted = fitting_size(pair)
+                if fitted >= minimum:
+                    longest = max(map(english_advance, pair))
+                    clause = text[split.start()-1] in ",;:!?—"
+                    alternatives.append((fitted, clause, -longest, pair))
+        if alternatives:
+            fitted, _, _, pair = max(alternatives)
+            return "\n".join(pair), fitted
+    raise ValueError(f"English cannot fit in two lines at readable size; {ENGLISH_SPLIT_HINT}")
+
+
 def write_subtitles(folder, events, width, args, *, margins=None):
     rgb = args.color.removeprefix("#")
     if not re.fullmatch(r"[0-9A-Fa-f]{6}", rgb):
@@ -182,7 +268,7 @@ WrapStyle: 0
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Dual,Microsoft YaHei,{args.zh_size},{color},{color},&H30000000,&H55000000,-1,0,0,0,100,100,0,0,1,2,1,2,30,30,{args.margin},1
+Style: Dual,Microsoft YaHei,{args.zh_size},{color},{color},&H30000000,&H55000000,-1,0,0,0,100,100,0,0,1,2,1,2,{HORIZONTAL_MARGIN},{HORIZONTAL_MARGIN},{args.margin},1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -194,14 +280,119 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             zh, en = ("\n".join(map(screen_line, value.splitlines())) for value in (zh, en))
             if not zh.strip() or not en.strip():
                 raise ValueError(f"Cue {i} contains no dialogue after display punctuation cleanup")
+            try:
+                en, en_size = fit_english(en, width, args.en_size)
+            except ValueError as exc:
+                raise ValueError(f"Cue {i}: {exc}") from exc
             srt.write(f"{i}\n{stamp(start)} --> {stamp(end)}\n{zh}\n{en}\n\n")
             zh_ass = r"\N".join(map(literal, zh.splitlines()))
             en_ass = r"\N".join(map(literal, en.splitlines()))
-            text = rf"{zh_ass}\N{{\fnSegoe UI\fs{args.en_size}\b0}}{en_ass}"
+            text = rf"{zh_ass}\N{{\fnSegoe UI\fs{en_size}\b0}}{en_ass}"
             margin = margins[i - 1] if margins is not None else 0
             if type(margin) is not int or not 0 <= margin < 720:
                 raise ValueError(f"Invalid margin_v at cue {i}, expected 0..719")
             ass.write(f"Dialogue: 0,{stamp(start, True)},{stamp(end, True)},Dual,,0,0,{margin},,{text}\n")
+
+
+def timed_ranges(ranges, option, duration, low, high):
+    result = []
+    for start, end, value in ranges:
+        if not (all(math.isfinite(n) for n in (start, end, value))
+                and 0 <= start < end <= duration / 1000 + .005
+                and value == int(value) and low <= value <= high):
+            raise ValueError(f"{option} requires start/end seconds within the video and an integer value of {low}..{high}")
+        # ASS only represents centiseconds. Use the preceding centisecond at a
+        # fractional frame time so the override is already active on that frame.
+        a, b = (int(Decimal(str(t)) * 100) for t in (start, end))
+        if a == b:
+            raise ValueError(f"{option} interval is shorter than ASS timing precision")
+        result.append((a, b, int(value)))
+    return result
+
+
+def ass_centiseconds(value):
+    hours, minutes, seconds = value.split(":")
+    sec, hundredths = seconds.split(".")
+    return ((int(hours) * 60 + int(minutes)) * 60 + int(sec)) * 100 + int(hundredths)
+
+
+def active_value(ranges, time, default):
+    return next((value for start, end, value in reversed(ranges) if start <= time < end), default)
+
+
+def fit_positioned_dialogue(text, width, zh_size, shift, bottom, time):
+    marker = DUAL_ENGLISH.search(text)
+    if not marker:
+        return text
+    available = available_width(width - 2 * shift)
+    size = float(marker[1])
+    zh = text[:marker.start()].split(r"\N")
+    en = text[marker.end():].split(r"\N")
+    if shift:
+        if max(map(chinese_advance, zh)) * zh_size > available:
+            raise ValueError(f"At {time}, --shift would rewrap Chinese. Reduce DX or use --lift.")
+        longest = max(map(english_advance, en))
+        if longest * size > available:
+            fitted = math.floor(available / longest)
+            if fitted < min(ENGLISH_MIN_SIZE, size):
+                raise ValueError(f"At {time}, --shift would rewrap English. Reduce DX or use --lift.")
+            text = text[:marker.start(1)] + str(fitted) + text[marker.end(1):]
+            size = fitted
+    if bottom + zh_size * len(zh) + size * len(en) > 720:
+        raise ValueError(f"At {time}, dialogue exceeds the canvas. Reduce the bottom margin.")
+    return text
+
+
+def timed_render(text, lifts, shifts, default_margin):
+    """Split only ordinary burn-in dialogues at the exact avoidance boundaries."""
+    output = []
+    lines = text.splitlines()
+    width = next((int(line.split(":")[1]) for line in lines if line.startswith("PlayResX:")), 0)
+    zh_size = next((float(line.split(",")[2]) for line in lines if line.startswith("Style: Dual,")), 35)
+    for line in lines:
+        if not line.startswith("Dialogue: 0,"):
+            output.append(line)
+            continue
+        fields = line.split(",", 9)
+        begin, finish = map(ass_centiseconds, fields[1:3])
+        cue_lifts = [r for r in lifts if r[0] < finish and r[1] > begin]
+        cue_shifts = [r for r in shifts if r[0] < finish and r[1] > begin]
+        if not cue_lifts and not cue_shifts:
+            output.append(line)
+            continue
+        boundaries = {begin, finish}
+        for start, end, _ in cue_lifts + cue_shifts:
+            boundaries.update((max(start, begin), min(end, finish)))
+        ordered = sorted(boundaries)
+        original_v = int(fields[7])
+        effective_v = original_v or default_margin
+        pieces = []
+        max_shift = 0
+        for start, end in zip(ordered, ordered[1:]):
+            lift = active_value(cue_lifts, start, effective_v)
+            dx = active_value(cue_shifts, start, 0)
+            max_shift = max(max_shift, abs(dx))
+            # A shift is a center displacement on the 720-unit canvas, obtained
+            # by narrowing the corresponding side of the ordinary text box.
+            left, right = fields[5:7]
+            if dx > 0:
+                left = str((int(left) or HORIZONTAL_MARGIN) + 2 * dx)
+            if dx < 0:
+                right = str((int(right) or HORIZONTAL_MARGIN) - 2 * dx)
+            vertical = str(original_v if lift == effective_v else lift)
+            margins = (left, right, vertical)
+            if pieces and pieces[-1][2] == margins:
+                pieces[-1] = (pieces[-1][0], end, margins)
+            else:
+                pieces.append((start, end, margins))
+        bottom = max(int(margins[2]) or default_margin for _, _, margins in pieces)
+        fields[9] = fit_positioned_dialogue(fields[9], width, zh_size, max_shift, bottom, fields[1])
+        for start, end, margins in pieces:
+            segment = fields.copy()
+            segment[1:3] = [stamp(start * 10, True), stamp(end * 10, True)]
+            segment[5:8] = margins
+            output.append(",".join(segment))
+    return "\n".join(output) + "\n"
 
 
 def build(args):
@@ -218,13 +409,9 @@ def build(args):
     data = json.loads(args.translation.read_text(encoding="utf-8-sig"))
     events = validate_events(read_cues(args.captions), data, duration)
     margins = [row.get("margin_v", 0) for row in data["rows"]]
-    for start, end, value in getattr(args, "lift", []):
-        if not (0 <= start < end and end <= duration / 1000 + .005 and
-                value.is_integer() and 0 < value < 720):
-            raise ValueError("--lift requires start/end seconds within the video and a margin of 1..719")
-        for i, (begin, finish, _, _) in enumerate(events):
-            if begin < end * 1000 and finish > start * 1000:
-                margins[i] = int(value)
+    lifts = timed_ranges(getattr(args, "lift", []), "--lift", duration, 1, 719)
+    shift_limit = (width - 2 * HORIZONTAL_MARGIN - 1) // 2
+    shifts = timed_ranges(getattr(args, "shift", []), "--shift", duration, -shift_limit, shift_limit)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         folder = Path(tmp) / "result"
@@ -234,14 +421,19 @@ def build(args):
                       editable=args.translation, duration=duration / 1000)
         quality.require("subtitles", config)
         burn = "bilingual.ass"
+        rendered = config["ass"].read_text(encoding="utf-8-sig")
         if getattr(args, "screen_text", None):
             plan = json.loads(args.screen_text.read_text(encoding="utf-8-sig"))
             tool = Path(__file__).resolve().parents[2] / "translation-editor/scripts/screen_ass.py"
             compose = runpy.run_path(str(tool))["build"]
-            rendered, count = compose(config["ass"].read_text(encoding="utf-8-sig"), plan, duration)
+            rendered, count = compose(rendered, plan, duration)
             burn = "render.ass"
-            (folder / burn).write_text(rendered, encoding="utf-8-sig")
             print(f"Added {len(plan)} screen translations, retaining {count} on-screen English cues")
+        if lifts or shifts:
+            rendered = timed_render(rendered, lifts, shifts, args.margin)
+            burn = "render.ass"
+        if burn == "render.ass":
+            (folder / burn).write_text(rendered, encoding="utf-8-sig")
         if not args.subs_only:
             if not 0 <= args.audio_index < len(audio):
                 raise ValueError("Requested audio stream is unavailable")
@@ -281,7 +473,10 @@ def main():
     mode.add_argument("--deep", action="store_true", help="Decode the entire export and save media-qa.json")
     render.add_argument("--lift", nargs=3, type=float, action="append", default=[],
                         metavar=("START", "END", "MARGIN"),
-                        help="Set bottom margin for cues overlapping this interval in seconds. Repeatable.")
+                        help="Set bottom margin only during this interval in seconds. Repeatable.")
+    render.add_argument("--shift", nargs=3, type=float, action="append", default=[],
+                        metavar=("START", "END", "DX"),
+                        help="Shift dialogue center (negative left, positive right) only during this interval in seconds. Repeatable.")
     render.add_argument("--color", default="#FFFFFF", help="Shared RGB text color")
     render.add_argument("--screen-text", type=Path, help="Reviewed translation-editor JSON for a separate render.ass")
     render.add_argument("--margin", type=int, default=36, help="Bottom margin on a 720-unit canvas")

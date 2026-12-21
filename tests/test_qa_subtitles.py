@@ -91,6 +91,25 @@ class SubtitleTests(unittest.TestCase):
         self.ass = self.ass.replace(",Panel,", ",Missing,")
         self.assertIn("subtitle.style", self.run_check()[0])
 
+    def test_standard_dual_uses_segoe_metrics_and_warns_manual_two_lines(self):
+        self.ass = self.ass.replace("Panel", "Dual")
+        narrow = "i" * 100
+        prefix = self.ass.split(r"\b0}", 1)[0] + r"\b0}"
+        self.srt = "1\n00:00:00,004 --> 00:00:02,999\n中文\n" + narrow + "\n"
+        self.ass = prefix.replace("“明天能复现吗？”", "中文") + narrow
+        self.assertNotIn("subtitle.width", self.run_check()[1])
+        self.srt = self.srt.replace(narrow, "U.S.\n3.14")
+        self.ass = self.ass.replace(narrow, r"U.S.\N3.14")
+        errors, warnings = self.run_check()
+        self.assertEqual(errors, set())
+        self.assertIn("subtitle.english_wrap", warnings)
+        self.assertNotIn("subtitle.width", warnings)
+
+    def test_three_english_lines_require_retiming(self):
+        self.ass = self.ass.replace("Panel", "Dual").replace("Can we", r"Can\Nwe")
+        self.srt = self.srt.replace("Can we", "Can\nwe")
+        self.assertIn("subtitle.english_lines", self.run_check()[0])
+
     def test_bad_source_range_and_colour(self):
         row = dict(first=2, last=2, zh=self.row["zh"], en=self.row["en"])
         self.assertIn("subtitle.invalid", self.run_check({"source_sha256": "", "rows": [row]})[0])

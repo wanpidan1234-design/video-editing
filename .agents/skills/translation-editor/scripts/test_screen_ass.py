@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 
@@ -65,6 +67,36 @@ class ScreenTest(unittest.TestCase):
                 self.assertFalse(self.output.exists())
         self.assertNotEqual(self.run_cli([self.hard, self.hard]).returncode, 0)
         self.assertFalse(self.output.exists())
+
+    def test_auto_wrapped_hard_caption_preserves_strict_validation(self):
+        tool = Path(__file__).resolve().parents[2] / "translate-video/scripts/subtitles.py"
+        renderer = runpy.run_path(str(tool))
+        en = " ".join(["This is a fairly long caption to preserve"] * 7)
+        args = SimpleNamespace(color="#FFFFFF", zh_size=35, en_size=26, margin=36)
+        renderer["write_subtitles"](self.base, [(1000, 2000, self.hard["zh"], en)], 1280, args)
+        generated = self.input.read_text(encoding="utf-8-sig")
+        self.assertEqual(generated.count(r"\N"), 2)
+        hard = dict(self.hard, en=en)
+        for bad in (dict(en=en.replace("preserve", "destroy", 1)),
+                    dict(en=en.replace("caption to", "caption\nto", 1)),
+                    dict(zh="其他译文"), dict(end=1.99)):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.run_cli([{**hard, **bad}]).returncode, 0)
+                self.assertFalse(self.output.exists())
+        self.assertEqual(self.run_cli([hard]).returncode, 0)
+        burned = self.output.read_text(encoding="utf-8-sig")
+        self.assertEqual(burned.count(self.hard["zh"]), 1)
+        self.assertNotIn("This is a fairly long caption", burned)
+        self.assertIn(r"\fs39\fsp0", burned)
+        self.assertEqual(self.input.read_text(encoding="utf-8-sig"), generated)
+
+    def test_manual_hard_caption_break_cannot_be_replaced_with_other_break(self):
+        text = self.input.read_text(encoding="utf-8-sig").replace("Ready?", r"Ready\Nnow?")
+        self.input.write_text(text, encoding="utf-8-sig")
+        for en in ("Ready now?", "Ready\nnow!"):
+            self.assertNotEqual(self.run_cli([dict(self.hard, en=en)]).returncode, 0)
+            self.assertFalse(self.output.exists())
+        self.assertEqual(self.run_cli([dict(self.hard, en="Ready\nnow?")]).returncode, 0)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Requires FFmpeg")
     def test_video_build_with_screen_text(self):

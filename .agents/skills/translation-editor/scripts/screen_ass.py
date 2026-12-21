@@ -14,7 +14,7 @@ DEFAULTS = {"hard": (39, 0, .8, 1, 0), "role": (32, 2, .6, 1, 100),
             "card": (41, 2, .6, 1, 0), "note": (33, 1, 1, 1, 60)}
 FIELDS = {"kind", "start", "end", "x", "y", "align", "en", "zh", "cue",
           "font", "size", "spacing", "outline", "shadow", "fade"}
-LANGUAGE_BREAK = re.compile(r"\\N\{\\fnSegoe UI\\fs\d+(?:\.\d+)?\\b0\}")
+LANGUAGE_BREAK = subtitle["DUAL_ENGLISH"]
 
 
 def number(value, low, high):
@@ -66,8 +66,13 @@ def layer(item, width, lines, indices, replaced):
         # Refuse to suppress English unless both timing and both texts match the same Dual cue.
         if len(original) != 10 or original[1:4] != [start, end, "Dual"]:
             raise ValueError(f"第 {n} 条与原字时间不符，先按原字范围拆条、对时")
-        parts = LANGUAGE_BREAK.split(original[9])
-        if parts != [ass_text(zh), ass_text(en)]:
+        actual_zh, size_tag, actual_en = LANGUAGE_BREAK.split(original[9])
+        expected_en = ass_text(en)
+        if actual_en != expected_en and "\n" not in en and r"\N" in actual_en:
+            fitted, fitted_size = subtitle["fit_english"](subtitle["screen_line"](en), width, float(size_tag))
+            if fitted_size == float(size_tag):
+                expected_en = ass_text(fitted)
+        if actual_zh != ass_text(zh) or actual_en != expected_en:
             raise ValueError(f"第 {n} 条双语与画面记录不符，请复核后重新生成")
         replaced.add(n)
     elif "cue" in item:

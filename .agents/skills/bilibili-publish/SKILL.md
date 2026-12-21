@@ -19,7 +19,7 @@ description: 在用户指定的 B 站账号上传视频，配置封面、标题�
 
 手动投稿、原稿修订和定时器共用[自动检查用法](../../../docs/自动检查.md)。保留本期清单、已生效表单回读和公开页回读。账号预期值取自运营者授权，页面实际值单独读取。严禁将定稿直接复制为回读。
 
-1. 文案定稿时运行 `python -X utf8 scripts/quality.py metadata work/episode/qa.json`。传新视频前跑 preflight --deep。按警告实看字幕、两种比例的封面和实际播放。
+1. 文案定稿时运行 `python -X utf8 scripts/quality.py metadata work/episode/qa.json`。传新视频前跑 preflight --deep。按警告实看字幕、两种比例的封面和实际播放。复看长英文是否能用可读字号排成一行，检查避让前后相邻帧，确保只在真正遮挡时移动。
 2. 点击提交前把表单回读填入 form，运行 submit。访谈登记进入“提交中”时直接在原 update 命令附 `--qa work/episode/qa.json`，登记工具会自动运行 submit，无须重复。已有原稿的稿号必须一致。
 3. 公开后以独立回读填写 public，实播后设 playback_checked，运行 published。访谈进入“已发布”用同一 --qa 自动检查。仅改简介也核对原 CID、标题、段落、唯一原片链接。自动追加的重复裸链要在原稿修正并重新回读。
 4. 非零退出时停止对应提交或记账，修好重跑。即时播报用 operations.py notify 对账，先查群内近期消息，送达后用 --sent 核对消息标识。仅已公开且有变更的版本发送。

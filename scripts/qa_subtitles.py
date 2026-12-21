@@ -15,6 +15,7 @@ screen_line = _renderer["screen_line"]
 milliseconds = _renderer["milliseconds"]
 HAN = re.compile(r"[\u3400-\u9fff\U00020000-\U000323af]")
 OVERRIDE = re.compile(r"(?<!\\)\{[^{}]*\}")
+DUAL_ENGLISH = _renderer["DUAL_ENGLISH"]
 
 
 def _srt(text):
@@ -144,9 +145,23 @@ def _layout(n, event, style, width, height, lines, error, warn):
         warn("subtitle.style", f"ASS #{n} 复查中英字号层级和描边")
     if len(lines) > 3 or vertical + sum(sizes) > height or vertical < height * .025:
         warn("subtitle.occlusion", f"ASS #{n} 复查边缘、行数与遮挡")
+    english = DUAL_ENGLISH.search(event["Text"]) if event["Style"] == "Dual" else None
+    if english:
+        chinese_lines = _plain(event["Text"][:english.start()])
+        english_lines = _plain(event["Text"][english.end():])
+        available = _renderer["available_width"](width, left, right)
+        advance = _renderer["english_advance"]
+        if any(advance(line) * sizes[-1] * scale > available for line in english_lines):
+            warn("subtitle.width", f"ASS #{n} 英文估算行宽超出可用区域，实看折行或截字")
+        minimum = min(sizes[-1], _renderer["ENGLISH_MIN_SIZE"] * height / 720)
+        if len(english_lines) > 2:
+            error("subtitle.english_lines", f"ASS #{n} 英文超过两行，请按原声停顿同步拆分中英对白")
+        elif len(english_lines) == 2 and advance(" ".join(english_lines)) * minimum * scale <= available:
+            warn("subtitle.english_wrap", f"ASS #{n} 英文两行可用可读字号放入一行，请复核手动断行")
+        lines = chinese_lines
     for line in lines:
         em = sum(1 if unicodedata.east_asian_width(c) in "WF" else .5 for c in line)
-        if em * (size if HAN.search(line) else sizes[-1]) * scale > width - left - right:
+        if em * (size if english or HAN.search(line) else sizes[-1]) * scale > width - left - right:
             warn("subtitle.width", f"ASS #{n} 估算行宽超出可用区域，实看折行或截字")
             break
 

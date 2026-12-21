@@ -17,7 +17,7 @@ python -X utf8 "$tools/scan_text.py" work/episode/source.mp4 work/episode/candid
 
 ## 已核画面清单
 
-先用 translate-video 生成独立的 `bilingual.ass`、SRT 和可编辑稿。确定画面文字位置后，用原制作脚本的 `--lift` 或 `margin_v` 移开同屏的其他对白。保留独立双语版。
+先用 translate-video 生成独立的 `bilingual.ass`、SRT 和可编辑稿。以底部居中的实际字幕宽度为准，轻微擦边仍可读时不动。`srt_overlap` 仅提示同屏，不能据此移动整句。逐帧核对进退场，记下真正遮挡的首帧和能归位的首帧。先试左右微移，放不下才抬高。
 
 另写 UTF-8 数组 `screen.json`。下面的虚构示例假定第 1 条双语字幕为“准备好了吗？”和“Ready?”，起止恰好是第 1 秒和第 2 秒。
 
@@ -36,7 +36,7 @@ python -X utf8 "$tools/scan_text.py" work/episode/source.mp4 work/episode/candid
 
 ## 预览与合成
 
-沿用 [translate-video](../../translate-video/SKILL.md#小模型快速制作) 的源字幕、译稿和音轨。以下命令以第一条音轨为例，使用不同音轨时设置 `$audioIndex` 并同步到本期清单。每次换新目录。对白避让使用相同的 `--lift` 参数或定稿里的 `margin_v`。
+沿用 [translate-video](../../translate-video/SKILL.md#小模型快速制作) 的源字幕、译稿和音轨。以下命令以第一条音轨为例，使用不同音轨时设置 `$audioIndex` 并同步到本期清单。每次换新目录。需要避让时在预览和定稿的 `build` 命令中加相同的 `--shift` 或 `--lift` 区间。避让只调普通对白，保留贴合原字的译文位置。
 
 ```powershell
 $sub = '.agents/skills/translate-video/scripts/subtitles.py'
@@ -62,4 +62,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Check the export' }
 
 只需要从已有独立稿制作烧录文件时，也可单独运行 `python -X utf8 .agents/skills/translation-editor/scripts/screen_ass.py work/episode/check/bilingual.ass work/episode/screen.json work/episode/render.ass`。使用原始 Dual 双语稿，不能传旧烧录稿。独立命令不读取视频时长，正式制作优先用上面的 `build` 检查时间越界和音轨。
 
-把 `qa.json` 的视频指向实际成片，字幕和可编辑稿指向同期完整双语版。另存画面清单和烧录稿。执行[自动检查](../../../../docs/自动检查.md)，再逐处查看成片，尤其复核英文首尾、已匹配对白、硬切和淡入处、短答及手机可读性。识别候选和生成 ASS 都不能代替播放核验。
+把 `qa.json` 的视频指向实际成片，字幕和可编辑稿指向同期完整双语版。另存画面清单和烧录稿。执行[自动检查](../../../../docs/自动检查.md)，再逐处查看成片。每次避让核对冲突前一帧、首帧、末帧和恢复首帧，正常速度连播，检查中英是否一起移动、能否及时归位。另查英文首尾、硬切、淡入、短答及手机可读性。
