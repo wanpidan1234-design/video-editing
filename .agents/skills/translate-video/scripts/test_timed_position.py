@@ -87,6 +87,39 @@ class TimedPositionTests(unittest.TestCase):
                 timed_ranges([item], "--lift", 3000, 1, 719)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_export_shifts_on_exact_30fps_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source, draft, video, out = [folder / name for name in ("in.srt", "draft.json", "in.mp4", "out")]
+            source.write_text("1\n00:00:00,000 --> 00:00:08,000\nReady?\n", encoding="utf-8")
+            cli = [sys.executable, "-X", "utf8", str(SCRIPT)]
+            subprocess.run([*cli, "prepare", source, draft], check=True, capture_output=True)
+            data = json.loads(draft.read_bytes())
+            data["rows"][0]["zh"] = "准备好了吗？"
+            draft.write_text(json.dumps(data), encoding="utf-8")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=8",
+                            "-f", "lavfi", "-i", "sine=duration=8", "-c:v", "libx264", "-c:a", "aac", video],
+                           check=True)
+            result = subprocess.run([*cli, "build", source, draft, video, out, "--shift", "3.7", "6.9", "120"],
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            final = out / "bilingual.mp4"
+            probe = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                     "stream=time_base,duration,avg_frame_rate:frame=pts", "-of", "json"]
+            self.assertEqual(subprocess.check_output([*probe, video]), subprocess.check_output([*probe, final]))
+            raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", final, "-f",
+                                           "rawvideo", "-pix_fmt", "gray", "-fps_mode", "passthrough", "-"])
+            size = 320 * 180
+            self.assertEqual(len(raw), 240 * size)
+            shifted = set()
+            for n in range(240):
+                frame = raw[n*size:(n+1)*size]
+                xs = [i % 320 for i in range(140*320, size) if frame[i] > 160]
+                if (min(xs) + max(xs)) / 2 > 175:
+                    shifted.add(n)
+            self.assertEqual(shifted, set(range(111, 207)))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
     def test_high_rate_export_uses_frame_boundaries_and_preserves_screen_fade(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
