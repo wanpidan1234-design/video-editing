@@ -464,11 +464,15 @@ def build(args):
         if not args.subs_only:
             if not 0 <= args.audio_index < len(audio):
                 raise ValueError("Requested audio stream is unavailable")
-            # Stretch only the moving dialogues to give libass millisecond resolution.
-            # One input tick prevents floating-point truncation at an exact edge.
-            # Undo both operations before screen fades, ordinary cues and encoding.
-            overlay = (f"setpts=PTS*{scale}+1,ass=../moving.ass,setpts=(PTS-1)/{scale},ass=../fixed.ass"
-                       if precise else f"ass={burn}")
+            if precise:
+                # Stretch only moving dialogues for millisecond resolution, then restore screen fade timing.
+                overlay = f"setpts=PTS*{scale}+1,ass=../moving.ass,setpts=(PTS-1)/{scale},ass=../fixed.ass"
+            elif lifts or shifts:
+                # An exact edge can truncate to the previous millisecond in FFmpeg's ASS filter.
+                # Use a one-microsecond guard even when a source tick lasts a full frame.
+                overlay = f"settb=AVTB,setpts=PTS+1,ass={burn},setpts=PTS-1"
+            else:
+                overlay = f"ass={burn}"
             cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
                    "-map", f"0:{video_index}", "-map", f"0:a:{args.audio_index}", "-vf",
                    f"{overlay},pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",

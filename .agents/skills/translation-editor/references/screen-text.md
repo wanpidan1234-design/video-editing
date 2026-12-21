@@ -46,14 +46,16 @@ python -X utf8 $sub build work/episode/source.srt work/episode/translation.json 
 if ($LASTEXITCODE -ne 0) { throw 'Check the translation and screen plan' }
 Push-Location work/episode/check-screen
 try {
-    ffmpeg -nostdin -n -ss 1.5 -i ../source.mp4 -vf "setpts=PTS+1.5/TB,ass=render.ass" -frames:v 1 -update 1 preview.png
+    ffmpeg -nostdin -n -i ../source.mp4 -vf "trim=start_frame=45,settb=AVTB,setpts=PTS+1,ass=render.ass,setpts=PTS-1" -frames:v 1 -fps_mode passthrough -update 1 preview.png
     if ($LASTEXITCODE -ne 0) { throw 'Check the sample' }
 } finally {
     Pop-Location
 }
 ```
 
-预览时同时替换命令里的两个 1.5，用不同文件名查看每种样式。预览通过后正式生成。保留原声，只有封装不兼容时才按制作技能选择 `--aac`。
+短片预览用从 0 开始的帧号替换 `45`，每帧另存。命令保留原片时间，渲染时临时加 1 微秒，避免整毫秒被向下取整。长片可提前定位到目标前的关键帧，再按原片时间戳取帧。高帧率的避让边界以实际烧录的 MP4 为准。
+
+预览通过后正式生成。保留原声，只有封装不兼容时才按制作技能选择 `--aac`。
 
 ```powershell
 python -X utf8 $sub build work/episode/source.srt work/episode/translation.json work/episode/source.mp4 outputs/episode --screen-text $plan --audio-index $audioIndex --deep
