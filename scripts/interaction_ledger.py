@@ -1,24 +1,22 @@
-"""Persistent Bilibili interaction baselines and delivery receipts."""
+"""Local interaction history. Snapshot changes and deduplication commit together."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
-import secrets
 import sqlite3
 import time
+
+if __package__:
+    from .interaction_summary import write_summary
+else:
+    from interaction_summary import write_summary
 
 
 BEIJING = timezone(timedelta(hours=8))
 STAT_KEYS = ("like", "coin", "favorite", "share")
-COUNTERS = {"favorite": "收藏", "share": "分享"}
-EVENTS = {"like": "点赞", "coin": "投币", "repost": "转发"}
-
-
-def _line(value: str, limit: int) -> str:
-    value = "".join(c if c.isprintable() else " " for c in value)
-    value = " ".join(value.split()).replace("@", "＠").replace("://", "：／／")
-    value = re.sub(r"(?<=[\w-])\.(?=[^\W\d_]{2}|[0-9]+\.)", "·", value)
-    return value if len(value) <= limit else value[:limit - 1] + "…"
+LEGACY = {"收藏计数 +1": "favorite", "分享计数 +1": "share", "新点赞": "like",
+          "新投币": "coin", "新转发": "repost"}
 
 
 def _validate(bv: str, at: float) -> None:
@@ -28,13 +26,29 @@ def _validate(bv: str, at: float) -> None:
         raise ValueError("需要 Unix 秒时间戳")
 
 
+def _import_notification(text):
+    lines = text.splitlines()
+    description = lines[0].removeprefix("B站 · ").split("（")[0]
+    kind = LEGACY[description]
+    bv = lines[-3].rstrip("/").split("/")[-1]
+    title = lines[-4].removeprefix("《").removesuffix("》")
+    stamp = lines[-2].split(" ", 1)[1].split("（")[0]
+    at = datetime.fromisoformat(stamp).replace(tzinfo=BEIJING).timestamp()
+    _validate(bv, at)
+    amount = re.search(r"硬币收入 ([0-9.]+)", lines[0])
+    actor = lines[1:-4]
+    uid = ""
+    if actor and re.fullmatch(r"https://space\.bilibili\.com/[0-9]+", actor[-1]):
+        uid = actor.pop().split("/")[-1]
+    return kind, bv, title, at, " ".join(actor), uid, amount[1] if amount else ""
+
+
 class Ledger:
     def __init__(self, path: Path, scope: str):
         if not isinstance(scope, str) or not scope.strip():
-            raise ValueError("账号和群标识不能为空")
+            raise ValueError("账号标识不能为空")
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path)
-        self._last_check = 0
+        self._db = sqlite3.connect(path, timeout=10)
         self._db.row_factory = sqlite3.Row
         try:
             with self._db as db:
@@ -50,17 +64,25 @@ class Ledger:
                         bv TEXT PRIMARY KEY, likes INTEGER, coins INTEGER,
                         favorite INTEGER, share INTEGER, observed REAL
                     );
-                    CREATE TABLE IF NOT EXISTS outbox (
-                        id INTEGER PRIMARY KEY, text TEXT NOT NULL, marker TEXT UNIQUE NOT NULL,
-                        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sending','sent')),
-                        message_id TEXT UNIQUE
+                    CREATE TABLE IF NOT EXISTS events (
+                        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, bv TEXT NOT NULL,
+                        title TEXT NOT NULL, at REAL NOT NULL, name TEXT NOT NULL,
+                        uid TEXT NOT NULL, amount TEXT NOT NULL
                     );
-                    CREATE INDEX IF NOT EXISTS delivery_queue ON outbox(status, id);
+                    CREATE INDEX IF NOT EXISTS interaction_time ON events(at);
                 """)
                 db.execute("INSERT OR IGNORE INTO settings VALUES (1, ?, ?)", (scope, time.time()))
                 saved, self.baseline_at = db.execute("SELECT scope, baseline FROM settings").fetchone()
-                if saved != scope:
-                    raise ValueError("台账绑定的账号或目标群不一致")
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outbox'").fetchone():
+                    old = json.loads(saved)
+                    if not isinstance(old, list) or len(old) != 3 or old[0] != scope:
+                        raise ValueError("原台账与当前账号不一致")
+                    for row in db.execute("SELECT text FROM outbox ORDER BY id"):
+                        self._append(*_import_notification(row[0]))
+                    db.execute("ALTER TABLE outbox RENAME TO archived_notifications")
+                    db.execute("UPDATE settings SET scope=? WHERE id=1", (scope,))
+                elif saved != scope:
+                    raise ValueError("台账绑定的账号不一致")
         except Exception:
             self.close()
             raise
@@ -74,12 +96,9 @@ class Ledger:
         with self._db as db:
             db.execute("INSERT OR IGNORE INTO seen VALUES ('seed', ?)", (key,))
 
-    def _queue(self, bv: str, title: str, at: float, detail: str, label: str) -> None:
-        marker = "HD" + secrets.token_hex(6)
-        stamp = datetime.fromtimestamp(at, BEIJING).strftime("%Y-%m-%d %H:%M:%S")
-        text = (f"{detail}\n《{_line(title, 120) or '未命名视频'}》\n"
-                f"https://www.bilibili.com/video/{bv}/\n{label} {stamp}（北京时间）\n{marker}")
-        self._db.execute("INSERT INTO outbox(text, marker) VALUES (?, ?)", (text, marker))
+    def _append(self, kind, bv, title, at, name="", uid="", amount=""):
+        self._db.execute("INSERT INTO events(kind,bv,title,at,name,uid,amount) VALUES (?,?,?,?,?,?,?)",
+                         (kind, bv, title, at, name, uid, amount))
 
     def record_counts(self, bv: str, title: str, counts: dict, at: float) -> None:
         _validate(bv, at)
@@ -96,9 +115,9 @@ class Ledger:
             if at < prior["observed"]:
                 return
             if at > self.baseline_at:
-                for key, label in COUNTERS.items():
+                for key in ("favorite", "share"):
                     for _ in range(prior[key], counts[key]):
-                        self._queue(bv, title, at, f"B站 · {label}计数 +1", "发现时间")
+                        self._append(key, bv, title, at)
             db.execute("""
                 UPDATE videos SET likes=max(likes, ?), coins=max(coins, ?),
                     favorite=max(favorite, ?), share=max(share, ?), observed=? WHERE bv=?
@@ -107,60 +126,27 @@ class Ledger:
     def record_event(self, kind: str, key: str, bv: str, title: str, at: float | None,
                      name: str = "", uid: str = "", amount: str = "") -> None:
         _validate(bv, 0 if at is None else at)
-        if kind not in EVENTS or not key.strip():
+        if kind not in ("like", "coin", "repost") or not key.strip():
             raise ValueError("无效的互动类型或标识")
         with self._db as db:
             inserted = db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (kind, key))
             if not inserted.rowcount or at is None or at <= self.baseline_at:
                 return
-            detail = f"B站 · 新{EVENTS[kind]}"
-            if kind == "coin" and re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8})?", amount):
-                detail += f"（硬币收入 {amount}）"
-            actor = _line(name, 64)
-            if actor:
-                detail += f"\n{actor}"
-            if re.fullmatch(r"[1-9][0-9]{0,19}", uid):
-                detail += f"\nhttps://space.bilibili.com/{uid}"
-            self._queue(bv, title, at, detail, "记录时间")
-
-    def next(self, skip_sending: bool = False) -> dict | None:
-        for status in (("pending",) if skip_sending else ("sending", "pending")):
-            row = self._db.execute("""
-                SELECT id, text, marker, status FROM outbox WHERE status=?
-                ORDER BY id <= ?, id LIMIT 1
-            """, (status, self._last_check if status == "sending" else 0)).fetchone()
-            if row:
-                if status == "sending":
-                    self._last_check = row["id"]
-                return dict(row)
-        return None
-
-    def sending(self, id: int) -> bool:
-        with self._db as db:
-            return db.execute("UPDATE outbox SET status='sending' WHERE id=? AND status='pending'",
-                              (id,)).rowcount == 1
-
-    def retry(self, id: int) -> None:
-        with self._db as db:
-            db.execute("UPDATE outbox SET status='pending' WHERE id=? AND status='sending'", (id,))
-
-    def sent(self, id: int, message_id: str | int) -> None:
-        receipt = str(message_id)
-        if not re.fullmatch(r"[1-9][0-9]*", receipt):
-            raise ValueError("消息回执无效")
-        with self._db as db:
-            updated = db.execute("""
-                UPDATE outbox SET status='sent', message_id=?
-                WHERE id=? AND (status='sending' OR message_id=?)
-            """, (receipt, id, receipt))
-            if not updated.rowcount:
-                raise ValueError("消息未领取或原回执不符")
+            if kind == "coin":
+                name = uid = ""
+            else:
+                amount = ""
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", uid):
+                uid = ""
+            self._append(kind, bv, title, at, name, uid, amount)
 
     def counts(self) -> dict:
-        result = dict(pending=0, sending=0, sent=0)
-        result.update(self._db.execute("SELECT status, count(*) FROM outbox GROUP BY status"))
-        result["videos"] = self._db.execute("SELECT count(*) FROM videos").fetchone()[0]
-        return result
+        videos, events = self._db.execute(
+            "SELECT (SELECT count(*) FROM videos), (SELECT count(*) FROM events)").fetchone()
+        return dict(videos=videos, events=events)
+
+    def write_summary(self, path: Path) -> None:
+        write_summary(self._db, path, time.time())
 
     def close(self) -> None:
         self._db.close()

@@ -3,13 +3,12 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from datetime import datetime
 
 from scripts.interaction_bili import Interactions, CHINA, coin_events, moment, Public
-from scripts.interaction_ledger import Ledger
-from scripts.interaction_monitor import interval, send_one
-from scripts.interaction_telegram import BeforeSendError
+from scripts import interaction_monitor as monitor
+from scripts.interaction_monitor import interval
 
 try:
     from playwright.sync_api import sync_playwright
@@ -22,6 +21,18 @@ NOW = datetime(2025, 1, 1, 0, 1, tzinfo=CHINA)
 
 
 class SourceTests(unittest.TestCase):
+    def test_local_monitor_needs_only_bili_account(self):
+        with patch.object(monitor, "read", return_value={"expected_uid": 42}) as read:
+            self.assertEqual(monitor.settings(), "42")
+            read.assert_called_once_with(monitor.WORK / "qa-settings.json")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(monitor, "STATE", root), patch.object(monitor, "DB", root / "test.db"), \
+                    patch.object(monitor, "settings", return_value="42"), \
+                    patch("sys.argv", ["interaction_monitor.py", "summary"]):
+                self.assertEqual(monitor.main(), 0)
+                self.assertIn("暂无互动记录", (root / "汇总.html").read_text(encoding="utf-8"))
+
     def test_china_time(self):
         self.assertEqual(moment("今天 00:01\n删除该通知", NOW), NOW.timestamp())
         self.assertEqual(moment("昨天 23:59", NOW), NOW.timestamp() - 120)
@@ -90,36 +101,3 @@ class SourceTests(unittest.TestCase):
                 ledger.baseline_at = time.time()
                 Interactions(ctx, "12").likes(VIDEOS, ledger)
                 ledger.record_event.assert_not_called()
-
-
-class DeliveryTests(unittest.TestCase):
-    def test_retry_then_reconcile_never_resend(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            book = Ledger(Path(tmp) / "test.db", "scope")
-            try:
-                book.record_event("like", "k", BV, "标题", time.time() + 1, "用户", "42")
-                source = Mock()
-                responses = iter([BeforeSendError(), RuntimeError(), None, "24"])
-                def deliver(_body, _marker, *, before_enter, reconcile_only):
-                    result = next(responses)
-                    if isinstance(result, BeforeSendError):
-                        raise result
-                    if not reconcile_only:
-                        self.assertTrue(before_enter())
-                    if isinstance(result, RuntimeError):
-                        raise result
-                    return result
-                source.deliver.side_effect = deliver
-                with self.assertRaises(BeforeSendError):
-                    send_one(source, book)
-                self.assertEqual(book.next()["status"], "pending")
-                with self.assertRaises(RuntimeError):
-                    send_one(source, book)
-                self.assertEqual(send_one(source, book), "unconfirmed")
-                self.assertEqual(send_one(source, book, reconcile=False), "empty")
-                self.assertEqual(send_one(source, book), "confirmed")
-                self.assertEqual([call.kwargs["reconcile_only"] for call in source.deliver.call_args_list],
-                                 [False, False, True, True])
-                self.assertEqual(book.counts()["sent"], 1)
-            finally:
-                book.close()

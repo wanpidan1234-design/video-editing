@@ -1,4 +1,4 @@
-"""Local, deterministic Bilibili to Telegram monitor. Launch under the Windows user."""
+"""Local-only Bilibili interaction monitor. Launch under the Windows user."""
 
 import argparse
 from contextlib import contextmanager, closing
@@ -15,12 +15,10 @@ if __package__:
     from .interaction_bili import Interactions, Public, registered
     from .interaction_ledger import Ledger
     from .interaction_repost import Reposts
-    from .interaction_telegram import Telegram
 else:
     from interaction_bili import Interactions, Public, registered
     from interaction_ledger import Ledger
     from interaction_repost import Reposts
-    from interaction_telegram import Telegram
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,9 +33,7 @@ def read(file):
 
 
 def settings():
-    config = read(WORK / "qa-settings.json")
-    report = read(WORK / "telegram-video-reports.json")
-    return str(config["expected_uid"]), report["group_url"], report["group_name"]
+    return str(read(WORK / "qa-settings.json")["expected_uid"])
 
 
 def stamp():
@@ -45,8 +41,8 @@ def stamp():
 
 
 def warn_local(source):
-    labels = {"like": "点赞", "coin": "投币", "repost": "公开转发", "telegram": "Telegram 群",
-              "public": "视频计数", "delivery": "提醒回执", "browser": "后台浏览器"}
+    labels = {"like": "点赞", "coin": "投币", "repost": "公开转发",
+              "public": "视频计数", "browser": "后台浏览器"}
     text = labels[source] + "连续检查失败，请检查网络和登录状态。"
     task = Path(__file__).with_name("interaction_task.ps1")
     try:
@@ -78,34 +74,25 @@ def exclusive():
         yield True
 
 
-def send_one(sender, ledger, reconcile=True):
-    row = ledger.next(skip_sending=not reconcile)
-    if not row:
-        return "empty"
-    waiting = row["status"] == "sending"
-    receipt = sender.deliver(row["text"], row["marker"], reconcile_only=waiting,
-                             before_enter=lambda: ledger.sending(row["id"]))
-    if receipt:
-        if not waiting:
-            ledger.sending(row["id"])
-        ledger.sent(row["id"], receipt)
-        return "confirmed"
-    return "unconfirmed"
-
-
 def interval(published, views, now):
     return 20 if now - published < 48 * 3600 or views >= 500 else 120
 
 
-def counters(uid, scope, halt, once=False):
+def counters(uid, halt, once=False):
     client = Public(uid)
-    with closing(Ledger(DB, scope)) as ledger:
+    with closing(Ledger(DB, uid)) as ledger:
         due, failures, last, titles = {}, {}, {}, {}
         if (STATE / "public.json").exists():
             titles = read(STATE / "public.json").get("titles", {})
-        refresh = backoff = 0
+        refresh = backoff = summary_due = 0
         while not halt.is_set():
             now = time.time()
+            if now >= summary_due and not once:
+                try:
+                    ledger.write_summary(STATE / "汇总.html")
+                    summary_due = now + 30
+                except OSError:
+                    summary_due = now + 10
             if now >= refresh:
                 videos = registered(ROOT)
                 due = {k: due.get(k, 0) for k in videos}
@@ -149,26 +136,20 @@ def browser_context(engine, visible=False):
     return context
 
 
-def login(engine, cfg):
-    uid, url, name = cfg
+def login(engine, uid):
     with closing(browser_context(engine, True)) as context:
         bili = context.pages[0] if context.pages else context.new_page()
-        tg = context.new_page()
-        tg.goto(url, wait_until="commit")
         bili.goto("https://passport.bilibili.com/login", wait_until="commit")
         bili.bring_to_front()
-        while context.pages:
-            if not bili.is_closed() and not tg.is_closed():
-                if bili.locator(f'a[href*="space.bilibili.com/{uid}"]').count() and tg.get_by_text(name, exact=True).count():
-                    tg.wait_for_timeout(3000)
-                    break
-            context.pages[0].wait_for_timeout(1500)
+        while not bili.is_closed():
+            if bili.locator(f'a[href*="space.bilibili.com/{uid}"]').count():
+                bili.wait_for_timeout(2000)
+                return
+            bili.wait_for_timeout(1500)
 
 
-def browser_loop(engine, cfg, ledger, once=False, worker=None):
-    uid, url, name = cfg
+def browser_loop(engine, uid, ledger, once=False, worker=None):
     with closing(browser_context(engine)) as context:
-        sender = Telegram(context, url, name)
         feeds = Interactions(context, uid)
         shares = Reposts(context, uid, STATE / "reposts.json")
         state, due, retries = {}, {}, {}
@@ -180,7 +161,7 @@ def browser_loop(engine, cfg, ledger, once=False, worker=None):
                 raise ConnectionError("browser exited")
             now = time.monotonic()
             if due.get("catalog", 0) <= now:
-                if settings() != cfg:
+                if settings() != uid:
                     raise ValueError("configuration changed")
                 videos = registered(ROOT)
                 if public_file.exists():
@@ -188,8 +169,7 @@ def browser_loop(engine, cfg, ledger, once=False, worker=None):
                         if bv in videos:
                             videos[bv] = title
                 due["catalog"] = now + 30
-            for label, period, fn in (("telegram", 60, lambda: sender.ready(ledger.next(skip_sending=True))),
-                                      ("like", 10, lambda: feeds.likes(videos, ledger)),
+            for label, period, fn in (("like", 10, lambda: feeds.likes(videos, ledger)),
                                       ("coin", 15, lambda: feeds.coins(videos, ledger)),
                                       ("repost", 60, lambda: shares.scan(videos, ledger))):
                 if due.get(label, 0) > now:
@@ -209,25 +189,6 @@ def browser_loop(engine, cfg, ledger, once=False, worker=None):
                 report(STATE / "browser.json", sources=state, counts=ledger.counts())
             if once:
                 return state
-            if state["telegram"]["ok"] and now >= due.get("delivery", 0):
-                reconcile = now >= due.get("reconcile", 0)
-                try:
-                    if settings() != cfg:
-                        raise ValueError("configuration changed")
-                    result = send_one(sender, ledger, reconcile)
-                    if result == "unconfirmed":
-                        due["reconcile"] = now + 60
-                        if now >= due.get("warn", 0):
-                            warn_local("delivery")
-                            due["warn"] = now + 3600
-                    if result != "empty":
-                        state["delivery"] = dict(time=stamp(), result=result)
-                    due["delivery"] = time.monotonic() + 1.5
-                except Exception as exc:
-                    state["delivery"] = dict(time=stamp(), error=type(exc).__name__)
-                    due["delivery"] = now + 15
-                    due["reconcile"] = now + 60
-                    due["telegram"] = 0
             if now >= due.get("heartbeat", 0):
                 report(STATE / "browser.json", sources=state, counts=ledger.counts())
                 due["heartbeat"] = now + 10
@@ -236,21 +197,20 @@ def browser_loop(engine, cfg, ledger, once=False, worker=None):
 
 def run(mode):
     from playwright.sync_api import sync_playwright
-    cfg = settings()
-    scope = json.dumps(cfg, ensure_ascii=False)
+    uid = settings()
     halt = threading.Event()
     if mode == "run" and any((STATE / key).exists() for key in ("stop", "login.request")):
         return 0
     if mode == "baseline":
-        return counters(cfg[0], scope, halt, once=True)
-    with closing(Ledger(DB, scope)) as ledger, sync_playwright() as engine:
+        return counters(uid, halt, once=True)
+    with closing(Ledger(DB, uid)) as ledger, sync_playwright() as engine:
         if mode == "login":
-            return login(engine, cfg)
+            return login(engine, uid)
         if mode == "check":
-            state = browser_loop(engine, cfg, ledger, once=True)
+            state = browser_loop(engine, uid, ledger, once=True)
             print(json.dumps(state))
             return 0 if state and all(v["ok"] for v in state.values()) else 1
-        worker = threading.Thread(target=counters, args=(cfg[0], scope, halt), daemon=True)
+        worker = threading.Thread(target=counters, args=(uid, halt), daemon=True)
         worker.start()
         attempts = 0
         try:
@@ -258,7 +218,7 @@ def run(mode):
                 if (STATE / "login.request").exists():
                     return 0
                 try:
-                    browser_loop(engine, cfg, ledger, worker=worker)
+                    browser_loop(engine, uid, ledger, worker=worker)
                 except Exception as exc:
                     report(STATE / "browser.json", error=type(exc).__name__, counts=ledger.counts())
                     attempts += 1
@@ -277,7 +237,7 @@ def run(mode):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["run", "baseline", "status", "check", "login"], default="run", nargs="?")
+    parser.add_argument("mode", choices=["run", "baseline", "status", "check", "login", "summary"], default="run", nargs="?")
     mode = parser.parse_args().mode
     if mode == "status":
         for file in ("public.json", "browser.json", "fatal.json"):
@@ -285,6 +245,10 @@ def main():
                 row = read(STATE / file)
                 row.pop("titles", None)
                 print(file, json.dumps(row, ensure_ascii=False))
+        return 0
+    if mode == "summary":
+        with closing(Ledger(DB, settings())) as ledger:
+            ledger.write_summary(STATE / "汇总.html")
         return 0
     with exclusive() as acquired:
         if not acquired:
