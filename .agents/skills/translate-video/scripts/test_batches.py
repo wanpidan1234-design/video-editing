@@ -45,3 +45,16 @@ class BatchTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     collect(self.cues, self.folder, self.out)
                 self.assertFalse(self.out.exists())
+
+    def test_compact_input_keeps_times_context_and_reply_contract(self):
+        compact = self.folder.parent / "compact"
+        split(self.cues, compact, 2, compact=True)
+        for name in ("0001.json", "0002.json"):
+            original = (self.folder / name).read_bytes()
+            task = (compact / name).read_bytes()
+            self.assertLess(len(task), len(original))
+            self.assertEqual(json.loads(task), json.loads(original))
+        (compact / self.first.name).write_text('{"1":"一","2":"二"}', encoding="utf-8")
+        (compact / self.last.name).write_bytes(self.last.read_bytes())
+        collect(self.cues, compact, self.out)
+        self.assertEqual(translated_events(self.cues, self.out, 3000)[-1], (2000, 3000, "三", "Three"))

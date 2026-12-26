@@ -8,7 +8,8 @@
 
 手动任务和定时任务均执行[自动检查](docs/自动检查.md)。用实际文件和页面回读运行程序。非零退出时先修复本阶段错误，成功后再提交、发送或记账。按时间码复核警告，继续做三方审校、双比例封面实看和线上播放验证。
 
-- 访谈巡检开始运行 `python -X utf8 scripts/operations.py scan`。使用复算结果，禁止手动挑选滚动名单。追加日志后加 `--since` 和本轮开始时刻复查双线、人物覆盖与游标。
+- 访谈巡检开始运行 `python -X utf8 scripts/operations.py scan --brief`，用 [scan_changes.py](docs/自动检查.md#巡检播报和日报) 比对已配置的订阅与公开稿件。使用复算结果，禁止手动挑选滚动名单。追加日志后加 `--since` 和本轮开始时刻复查双线、人物覆盖与游标。
+- 手动制作与定时器都按[小模型快速制作](.agents/skills/translate-video/SKILL.md#小模型快速制作)分工。脚本先跑，按阶段读取摘要、改动和证据。首轮三方独立全审，修订按版本复核。日报用 `report --brief` 定位窗口内记录，缺项按行号补读。
 - 自定义字幕用 `quality.py subtitles`。投稿先用 `quality.py preflight --deep`，提交及公开登记附 `--qa`。新闻群交付用 `quality.py news --deep`。即时播报前后用 `operations.py notify`，日报前后用 `operations.py report`。
 - Git 按文件暂存后先运行 `python -X utf8 scripts/check_staged.py`，再人工复核暂存差异，确认只含通用流程。
 

@@ -17,14 +17,15 @@ def unique_object(pairs):
     return result
 
 
-def write_new(path, data):
-    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+def write_new(path, data, *, compact=False):
+    formatting = {"separators": (",", ":")} if compact else {"indent": 2}
+    text = json.dumps(data, ensure_ascii=False, **formatting) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as stream:
         stream.write(text)
 
 
-def split(cues, folder, size):
+def split(cues, folder, size, *, compact=False):
     if size <= 0:
         raise ValueError("每批条数须为正数")
     if folder.exists():
@@ -44,7 +45,7 @@ def split(cues, folder, size):
                 "lines": {str(i + 1): [stamp(cues[i].start), cues[i].end - cues[i].start, cues[i].text]
                           for i in range(offset, end)},
                 "after": [c.text for c in cues[end:end + 2]],
-            })
+            }, compact=compact)
         staging.rename(folder)
     print(f"{len(cues)} 条，{(len(cues) + size - 1) // size} 批，首批 {folder / '0001.json'}")
 
@@ -112,13 +113,14 @@ def main():
         command.add_argument("folder", type=Path)
         if action == "split":
             command.add_argument("--size", type=int, default=40)
+            command.add_argument("--compact", action="store_true", help="紧凑输出任务 JSON，保留字段和上下文")
         if action == "join":
             command.add_argument("translation", type=Path)
     args = parser.parse_args()
     try:
         cues = read_cues(args.captions)
         if args.action == "split":
-            split(cues, args.folder, args.size)
+            split(cues, args.folder, args.size, compact=args.compact)
         else:
             collect(cues, args.folder, getattr(args, "translation", None))
     except (OSError, TypeError, ValueError, KeyError) as error:

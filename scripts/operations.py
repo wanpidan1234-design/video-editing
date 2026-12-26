@@ -30,7 +30,7 @@ def timestamp(value):
     return dt.astimezone(BEIJING)
 
 
-def events(start, end):
+def events(start, end, *, numbered=False):
     path = WORK / "interview-scan-log.jsonl"
     if not path.exists():
         raise ValueError("没有巡检日志，不能断言本期没有新片")
@@ -39,6 +39,8 @@ def events(start, end):
             try:
                 row = json.loads(line)
                 if start <= timestamp(row["time"]) < end:
+                    if numbered:
+                        row["line"] = n
                     yield row
             except (KeyError, ValueError, TypeError, AttributeError) as exc:
                 raise ValueError(f"巡检日志第 {n} 行缺少有效时间或 JSON 格式错误") from exc
@@ -51,7 +53,7 @@ def recent(records, before=None):
     return summary
 
 
-def scan(records, since, error, warn):
+def scan(records, since, error, warn, *, brief=False):
     seen, pending = {}, []
     for r in records:
         history.validate(r)
@@ -88,12 +90,20 @@ def scan(records, since, error, warn):
                 error("scan.people", "缺少核心全名或名单无法识别 " + "、".join(missing))
         else:
             warn("scan.people", "无本机名单，按任务核实人物覆盖")
+        result["entries"] = len(rows)
+    if since or brief:
         cursors = local("interview-scan-cursors.json", {})
         for track in ("latest", "historical"):
             cur = cursors.get(track, {})
-            if not cur.get("last_success") or timestamp(cur["last_success"]) < timestamp(since):
+            last = cur.get("last_success")
+            if since and (not last or timestamp(last) < timestamp(since)):
                 warn("scan.cursor", f"{track} 未推进，核查是否有待重试来源")
-        result["entries"] = len(rows)
+            if brief:
+                queued = cur.get("queued")
+                result.setdefault("cursors", {})[track] = {
+                    "last_success": last, "queued_count": len(queued) if isinstance(queued, list) else None}
+        if brief and cursors.get("feed_snapshot"):
+            result["feed_snapshot"] = cursors["feed_snapshot"]
     return result
 
 
@@ -123,6 +133,19 @@ def notify(public, ledger, uid, group, url, text, sent, error, signature="频道
     return {"bv": bv, "action": "核对回执" if sent else action}
 
 
+def round_summary(row):
+    result = {k: row[k] for k in ("line", "time", "candidate_ids", "published", "updated") if row.get(k)}
+    for key in ("latest", "historical", "event"):
+        value = row.get(key)
+        if not value:
+            continue
+        if isinstance(value, list):
+            value = "；".join(map(str, value))
+        text = " ".join(str(value).split())
+        result[key] = text[:120] + ("…" if len(text) > 120 else "")
+    return result
+
+
 def report(args, error, warn):
     if __package__:
         from . import qa_report
@@ -131,7 +154,8 @@ def report(args, error, warn):
     end = timestamp(args.end)
     if end.hour != 18 or end.minute or end.second or end.microsecond:
         raise ValueError("日报窗口截止须为北京时间 18:00")
-    rows = list(events(end - timedelta(days=1), end))
+    summarize = getattr(args, "brief", False) and not (args.text or args.sent)
+    rows = list(events(end - timedelta(days=1), end, numbered=summarize))
     stats = recent(history.records(), end)
     if stats["missing"]:
         warn("selection", "首次公开时间待核，请注明统计覆盖")
@@ -153,6 +177,8 @@ def report(args, error, warn):
     if args.active and args.snapshot and str(settings.get("expected_uid", args.uid)) != args.uid:
         error("report.uid", "目标快照账号与本机配置不符")
     result = qa_report.check(data, error, warn)
+    if summarize:
+        result["rounds"] = [round_summary(row) for row in rows]
     reported = local("telegram-video-reports.json", {}).get("reported", {})
     for bv in set(result["published"] + result["updated"]):
         if not reported.get(bv, {}).get("telegram_message_id"):
@@ -163,7 +189,8 @@ def report(args, error, warn):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("scan").add_argument("--since", help="本轮启动时刻，提供后检查双线巡检记录")
+    s = sub.add_parser("scan")
+    s.add_argument("--since", help="本轮启动时刻，提供后检查双线巡检记录")
     n = sub.add_parser("notify")
     n.add_argument("public", type=Path)
     for k in ("uid", "group", "url"):
@@ -171,6 +198,11 @@ def main():
     n.add_argument("--text", type=Path)
     n.add_argument("--sent", help="核对已入账的消息 ID")
     r = sub.add_parser("report")
+    for command in (s, r):
+        mode = command.add_mutually_exclusive_group()
+        mode.add_argument("--brief", action="store_true", help="输出摘要，附双线游标或日报窗口内逐轮摘要")
+        mode.add_argument("--full", dest="brief", action="store_false", help="保留原始逐稿统计")
+        command.set_defaults(brief=None)
     r.add_argument("--end", required=True)
     r.add_argument("--sent", help="发送后核对日报回执")
     r.add_argument("--uid", help="目标账号，提供采样数据时必填")
@@ -189,8 +221,10 @@ def main():
         issues["warnings"].append([code, message])
 
     try:
+        if args.command in ("scan", "report") and args.brief is None:
+            args.brief = local("qa-settings.json", {}).get("brief_operations") is True
         if args.command == "scan":
-            data = scan(history.records(), args.since, error, warn)
+            data = scan(history.records(), args.since, error, warn, brief=args.brief)
         elif args.command == "notify":
             settings = local("qa-settings.json", {})
             if str(settings.get("expected_uid", args.uid)) != args.uid:
@@ -200,7 +234,12 @@ def main():
                           args.sent, error, settings.get("signature") or "频道播报")
         else:
             data = report(args, error, warn)
-        print(json.dumps({**issues, "result": data}, ensure_ascii=False, indent=2))
+        brief = getattr(args, "brief", False)
+        if brief:
+            for key in ("recent_bvs", "older_bvs"):
+                data["selection"].pop(key)
+        formatting = {"separators": (",", ":")} if brief else {"indent": 2}
+        print(json.dumps({**issues, "result": data}, ensure_ascii=False, **formatting))
         return int(bool(issues["errors"]))
     except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError) as exc:
         print(f"检查输入错误 {exc}", file=sys.stderr)

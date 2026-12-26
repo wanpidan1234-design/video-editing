@@ -19,7 +19,7 @@ MARGINS = ("MarginL", "MarginR", "MarginV")
 DUAL_ENGLISH = _renderer["DUAL_ENGLISH"]
 
 
-def _srt(text):
+def parse_srt(text):
     for n, block in enumerate(re.split(r"\n(?:[ \t]*\n)+", text.strip()), 1):
         lines = block.splitlines()
         timing = _renderer["TIMING"].fullmatch(lines[1].strip()) if len(lines) >= 2 else None
@@ -219,7 +219,7 @@ def check(config: dict, error, warn):
         return Path(config[key]).read_text(encoding="utf-8-sig")
 
     try:
-        cues = list(_srt(read("srt")))
+        cues = list(parse_srt(read("srt")))
         width, height, styles, events = _ass(read("ass"))
         rows = None
         if config.get("editable"):
