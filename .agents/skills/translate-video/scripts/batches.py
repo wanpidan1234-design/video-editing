@@ -3,7 +3,9 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import tempfile
+import unicodedata
 
 from subtitles import fingerprint, read_cues, stamp
 
@@ -72,7 +74,12 @@ def parse_reply(path, numbers, cues):
     return rows
 
 
-def collect(cues, folder, output=None):
+def numeric_expressions(text):
+    normalized = unicodedata.normalize("NFKC", text).replace("−", "-")
+    return sorted(re.findall(r"[+-]?\d+(?:[.,]\d+)*%?", normalized))
+
+
+def collect(cues, folder, output=None, *, hints=False):
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8-sig"))
     digest = fingerprint(cues)
     if manifest["source_sha256"] != digest:
@@ -97,6 +104,10 @@ def collect(cues, folder, output=None):
     print(f"校验通过 {len(rows)}/{len(cues)} 条，待处理 {len(problems)} 批")
     for problem in problems[:10]:
         print(problem)
+    if hints:
+        edits = [r["first"] for r in rows if r["en"] != cues[r["first"] - 1].text.strip()]
+        differences = [r["first"] for r in rows if numeric_expressions(r["en"]) != numeric_expressions(r["zh"])]
+        print(json.dumps({"english_edits": edits, "number_differences": differences}, separators=(",", ":")))
     if output is not None:
         if problems:
             raise ValueError("请修正上述批次再合并")
@@ -114,6 +125,8 @@ def main():
         if action == "split":
             command.add_argument("--size", type=int, default=40)
             command.add_argument("--compact", action="store_true", help="紧凑输出任务 JSON，保留字段和上下文")
+        if action == "status":
+            command.add_argument("--hints", action="store_true", help="列出英文修订和中英数字写法有差异的原编号")
         if action == "join":
             command.add_argument("translation", type=Path)
     args = parser.parse_args()
@@ -122,7 +135,7 @@ def main():
         if args.action == "split":
             split(cues, args.folder, args.size, compact=args.compact)
         else:
-            collect(cues, args.folder, getattr(args, "translation", None))
+            collect(cues, args.folder, getattr(args, "translation", None), hints=getattr(args, "hints", False))
     except (OSError, TypeError, ValueError, KeyError) as error:
         parser.exit(1, f"Error: {error}\n")
 

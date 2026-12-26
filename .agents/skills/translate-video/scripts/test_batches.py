@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -58,3 +60,17 @@ class BatchTests(unittest.TestCase):
         (compact / self.last.name).write_bytes(self.last.read_bytes())
         collect(self.cues, compact, self.out)
         self.assertEqual(translated_events(self.cues, self.out, 3000)[-1], (2000, 3000, "三", "Three"))
+
+    def test_hints_use_original_numbers_and_do_not_reject_localized_values(self):
+        cues = [Cue(0, 1000, "20%"), Cue(1000, 2000, "100%"), Cue(2000, 3000, "3.2")]
+        folder = self.folder.parent / "localized"
+        split(cues, folder, 3)
+        (folder / "0001.reply.json").write_text(
+            '{"1":"２０％","2":"百分之百","3":{"en":"3.3","zh":"3.3"}}', encoding="utf-8")
+        log = io.StringIO()
+        with redirect_stdout(log):
+            collect(cues, folder, hints=True)
+        self.assertEqual(json.loads(log.getvalue().splitlines()[-1]),
+                         {"english_edits": [3], "number_differences": [2]})
+        collect(cues, folder, self.out)
+        self.assertEqual(json.loads(self.out.read_bytes())["rows"][1]["zh"], "百分之百")

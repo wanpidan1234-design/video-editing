@@ -24,10 +24,12 @@
    $captions = 'work/episode/source.srt'
    $jobs = 'work/episode/batches'
    python -X utf8 "$tools/batches.py" split $captions $jobs --size 40 --compact
-   python -X utf8 "$tools/batches.py" status $captions $jobs
+   python -X utf8 "$tools/batches.py" status $captions $jobs --hints
    ```
 
    `lines` 的每项依次为开始时间、持续毫秒、原文。回复只写编号与中文，例如 `{"1":"开始检查","2":{"zh":"准备好了吗？","en":"Are you ready?"}}`。英文纠错或非英语源才需逐条提供 `en`。续做用 status 查缺漏，只补错误批次。编号缺失、重复、多余、空译文或源时间轴变化都会阻止合并。修改源字幕后另建目录，逐条核对再复用译文。
+
+   `--hints` 只列出已通过格式校验的批次中改过英文的原编号 `english_edits` 和中英文阿拉伯数字写法有差异的编号 `number_differences`。对照原声和邻句复核。中文数字、单位换算和跨条表达都可能触发提示，保留正确译法。脚本无法判断数值归属和语义。
 
 3. 合并到新文件，跨批检查上下句，合并碎句、完成三方审校。先用 `--subs-only` 试排，核对实际画面后再烧录。普通对白在底部能居中就居中，姓名条的显示时间只作排查线索。
 
